@@ -16,7 +16,21 @@ namespace LGF {
 		Vector2 pivot{ 0.5f, 0.5f };
 	};
 
-	using GameObjectComponentDesc = std::variant<Transform3D, ModelRendererDesc, Transform2D, SpriteRendererDesc>;
+	struct ColliderWorldDesc {
+		Collision::CollisionTagList tags;
+
+		bool HasTag(std::string_view tag) const;
+	};
+
+	using GameObjectComponentDesc = std::variant<
+		Transform3D,
+		ModelRendererDesc,
+		PrimitiveRenderer3D,
+		PointLightComponent,
+		ColliderWorldDesc,
+		Collider3D,
+		Transform2D,
+		SpriteRendererDesc>;
 
 	struct GameObjectDesc {
 		std::string id;

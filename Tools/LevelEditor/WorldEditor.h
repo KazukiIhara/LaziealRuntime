@@ -23,6 +23,8 @@ private:
 
 	void AddGameObject(ObjectPreset preset);
 	bool DrawObjectList();
+	bool DrawColliderWorldSettings(const LGF::GameObjectDesc& owner, LGF::ColliderWorldDesc& world);
+	bool IsColliderWorldUsed(std::string_view id, const LGF::GameObjectDesc* ignored = nullptr) const;
 	bool DrawInspector(const AssetPicker& pickAsset);
 	bool DrawAddComponent(LGF::GameObjectDesc& object, const AssetPicker& pickAsset);
 	bool DrawPreview(const std::filesystem::path& directory);

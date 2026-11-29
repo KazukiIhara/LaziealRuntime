@@ -30,6 +30,12 @@ namespace {
 		return component == object.components.end() ? nullptr : std::get_if<T>(&*component);
 	}
 
+	void EnsureTransform3D(GameObjectDesc& object) {
+		if (!FindComponent<Transform3D>(object)) {
+			object.components.emplace_back(Transform3D{});
+		}
+	}
+
 	bool EditVector3(const char* label, Vector3& value, float speed) {
 		float components[]{ value.x, value.y, value.z };
 		if (!ImGui::DragFloat3(label, components, speed)) {
@@ -37,6 +43,122 @@ namespace {
 		}
 		value = { components[0], components[1], components[2] };
 		return true;
+	}
+
+	bool EditFloat(const char* label, float& value, float minimum) {
+		float edited = value;
+		if (!ImGui::DragFloat(label, &edited, 0.05f) || !std::isfinite(edited)) {
+			return false;
+		}
+		edited = std::max(edited, minimum);
+		if (edited == value) {
+			return false;
+		}
+		value = edited;
+		return true;
+	}
+
+	bool EditPrimitiveRenderer3D(PrimitiveRenderer3D& renderer) {
+		constexpr const char* shapes[]{ "Box", "Sphere", "Plane" };
+		int shape = static_cast<int>(renderer.shape.index());
+		bool changed = ImGui::Combo("Shape", &shape, shapes, static_cast<int>(std::size(shapes)));
+		if (changed) {
+			switch (shape) {
+			case 0: renderer.shape.emplace<Box3D>(); break;
+			case 1: renderer.shape.emplace<Sphere3D>(); break;
+			case 2: renderer.shape.emplace<Plane3D>(); break;
+			}
+		}
+		constexpr float minimumSize = 0.001f;
+		if (auto* box = std::get_if<Box3D>(&renderer.shape)) {
+			changed |= EditFloat("Width", box->width, minimumSize);
+			changed |= EditFloat("Height", box->height, minimumSize);
+			changed |= EditFloat("Depth", box->depth, minimumSize);
+		} else if (auto* sphere = std::get_if<Sphere3D>(&renderer.shape)) {
+			changed |= EditFloat("Radius", sphere->radius, minimumSize);
+		} else if (auto* plane = std::get_if<Plane3D>(&renderer.shape)) {
+			changed |= EditFloat("Width", plane->width, minimumSize);
+			changed |= EditFloat("Height", plane->height, minimumSize);
+		}
+		float color[]{ renderer.color.x, renderer.color.y, renderer.color.z, renderer.color.w };
+		if (ImGui::ColorEdit4("Color", color)) {
+			renderer.color = { color[0], color[1], color[2], color[3] };
+			changed = true;
+		}
+		return changed;
+	}
+
+	bool EditCollider3D(Collider3D& collider, const WorldLayout& layout) {
+		bool changed = false;
+		if (ImGui::BeginCombo("World", collider.worldId.c_str())) {
+			for (const auto& object : layout.objects) {
+				const auto* world = FindComponent<ColliderWorldDesc>(object);
+				if (!world) {
+					continue;
+				}
+				const bool selected = object.id == collider.worldId;
+				if (ImGui::Selectable(object.id.c_str(), selected) && !selected) {
+					collider.worldId = object.id;
+					if (!world->HasTag(collider.tag)) {
+						collider.tag = "Default";
+					}
+					std::erase_if(collider.targetTags, [&](const auto& tag) { return !world->HasTag(tag); });
+					changed = true;
+				}
+			}
+			ImGui::EndCombo();
+		}
+
+		constexpr const char* shapes[]{ "Box", "Sphere" };
+		int shape = static_cast<int>(collider.shape);
+		if (ImGui::Combo("Shape", &shape, shapes, static_cast<int>(std::size(shapes)))) {
+			collider.shape = static_cast<Collider3D::Shape>(shape);
+			changed = true;
+		}
+		changed |= EditVector3("Center Offset", collider.centerOffset, 0.02f);
+		constexpr float minimumSize = 0.001f;
+		if (collider.shape == Collider3D::Shape::Box) {
+			changed |= EditFloat("Width", collider.size.x, minimumSize);
+			changed |= EditFloat("Height", collider.size.y, minimumSize);
+			changed |= EditFloat("Depth", collider.size.z, minimumSize);
+		} else {
+			changed |= EditFloat("Radius", collider.radius, minimumSize);
+		}
+
+		const auto owner = std::ranges::find(layout.objects, collider.worldId, &GameObjectDesc::id);
+		const auto* world = owner != layout.objects.end() ? FindComponent<ColliderWorldDesc>(*owner) : nullptr;
+		if (!world) {
+			return changed;
+		}
+		Collision::CollisionTagList tags{ "Default" };
+		tags.insert(tags.end(), world->tags.begin(), world->tags.end());
+		if (ImGui::BeginCombo("Tag", collider.tag.c_str())) {
+			for (const auto& tag : tags) {
+				const bool selected = tag == collider.tag;
+				if (ImGui::Selectable(tag.c_str(), selected) && !selected) {
+					collider.tag = tag;
+					changed = true;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		const std::string targets = collider.targetTags.empty() ? "(none)" :
+			(collider.targetTags.size() == 1u ? collider.targetTags.front() : std::to_string(collider.targetTags.size()) + " selected");
+		if (ImGui::BeginCombo("Target Tags", targets.c_str())) {
+			for (const auto& target : tags) {
+				const bool selected = std::ranges::find(collider.targetTags, target) != collider.targetTags.end();
+				if (ImGui::Selectable(target.c_str(), selected, ImGuiSelectableFlags_NoAutoClosePopups)) {
+					if (selected) {
+						std::erase(collider.targetTags, target);
+					} else {
+						collider.targetTags.push_back(target);
+					}
+					changed = true;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		return changed;
 	}
 
 	float GetScale(float original, const Matrix4x4& matrix, std::size_t axis) {
@@ -151,6 +273,69 @@ bool WorldEditor::DrawObjectList() {
 	return preset.has_value();
 }
 
+bool WorldEditor::IsColliderWorldUsed(std::string_view id, const GameObjectDesc* ignored) const {
+	return std::ranges::any_of(layout_.objects, [&](const auto& object) {
+		const auto* collider = FindComponent<Collider3D>(object);
+		return &object != ignored && collider && collider->worldId == id;
+	});
+}
+
+bool WorldEditor::DrawColliderWorldSettings(const GameObjectDesc& owner, ColliderWorldDesc& world) {
+	constexpr ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+	if (!ImGui::TreeNodeEx("Tags", flags)) {
+		return false;
+	}
+
+	bool changed = false;
+	ImGui::TextDisabled("Default");
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float removeWidth = ImGui::CalcTextSize("Remove").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+	for (std::size_t index = 0u; index < world.tags.size(); ++index) {
+		ImGui::PushID(static_cast<int>(index));
+		std::string& tag = world.tags[index];
+		std::string edited = tag;
+		ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - removeWidth));
+		if (EditText("##Tag", edited) && !edited.empty() && !world.HasTag(edited)) {
+			for (auto& object : layout_.objects) {
+				if (auto* collider = FindComponent<Collider3D>(object); collider && collider->worldId == owner.id) {
+					if (collider->tag == tag) {
+						collider->tag = edited;
+					}
+					std::ranges::replace(collider->targetTags, tag, edited);
+				}
+			}
+			tag = std::move(edited);
+			changed = true;
+		}
+		const bool isUsed = std::ranges::any_of(layout_.objects, [&](const auto& object) {
+			const auto* collider = FindComponent<Collider3D>(object);
+			return collider && collider->worldId == owner.id && (collider->tag == tag ||
+				std::ranges::find(collider->targetTags, tag) != collider->targetTags.end());
+		});
+		ImGui::SameLine();
+		ImGui::BeginDisabled(isUsed);
+		const bool remove = ImGui::SmallButton("Remove");
+		ImGui::EndDisabled();
+		ImGui::PopID();
+		if (remove) {
+			world.tags.erase(world.tags.begin() + static_cast<std::ptrdiff_t>(index));
+			changed = true;
+			break;
+		}
+	}
+	if (ImGui::Button("Add Tag")) {
+		const std::string prefix = "Tag";
+		std::string tag = prefix;
+		for (std::size_t suffix = 2u; world.HasTag(tag); ++suffix) {
+			tag = prefix + std::to_string(suffix);
+		}
+		world.tags.push_back(std::move(tag));
+		changed = true;
+	}
+	ImGui::TreePop();
+	return changed;
+}
+
 bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 	ImGui::SeparatorText("Inspector");
 	if (!selected_) {
@@ -159,18 +344,26 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 
 	bool changed = false;
 	ImGui::PushID(static_cast<int>(*selected_));
+	ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
 	GameObjectDesc& object = layout_.objects[*selected_];
 	std::string id = object.id;
 	if (EditText("Id", id) && !id.empty() && std::ranges::find(layout_.objects, id, &GameObjectDesc::id) == layout_.objects.end()) {
+		if (FindComponent<ColliderWorldDesc>(object)) {
+			for (auto& entry : layout_.objects) {
+				if (auto* collider = FindComponent<Collider3D>(entry); collider && collider->worldId == object.id) {
+					collider->worldId = id;
+				}
+			}
+		}
 		object.id = std::move(id);
 		rebuildPreview_ = true;
 		changed = true;
 	}
 	changed |= EditText("Name", object.name);
 	changed |= ImGui::Checkbox("Enabled", &object.isEnabled);
-	if (auto* transform = FindComponent<Transform3D>(object)) {
-		ImGui::SeparatorText("Transform3D");
-		ImGui::PushID("Transform3D");
+	ImGui::Spacing();
+	constexpr ImGuiTreeNodeFlags componentFlags = ImGuiTreeNodeFlags_Framed | ImGuiTreeNodeFlags_DefaultOpen;
+	if (auto* transform = FindComponent<Transform3D>(object); transform && ImGui::TreeNodeEx("Transform3D", componentFlags)) {
 		changed |= EditVector3("Position", transform->translation, 0.02f);
 		float rotation[]{ transform->rotation.x, transform->rotation.y, transform->rotation.z, transform->rotation.w };
 		if (ImGui::DragFloat4("Quaternion", rotation, 0.01f, -1.0f, 1.0f)) {
@@ -181,10 +374,9 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 			}
 		}
 		changed |= EditVector3("Scale", transform->scale, 0.01f);
-		ImGui::PopID();
+		ImGui::TreePop();
 	}
-	if (auto* model = FindComponent<ModelRendererDesc>(object)) {
-		ImGui::SeparatorText("ModelRenderer");
+	if (auto* model = FindComponent<ModelRendererDesc>(object); model && ImGui::TreeNodeEx("ModelRenderer", componentFlags)) {
 		ImGui::TextWrapped("%s", GetPathText(model->modelPath).c_str());
 		if (ImGui::Button("Choose model...")) {
 			if (const auto path = pickAsset(true)) {
@@ -193,17 +385,52 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 				changed = true;
 			}
 		}
+		ImGui::TreePop();
 	}
-	if (auto* transform = FindComponent<Transform2D>(object)) {
-		ImGui::SeparatorText("Transform2D");
-		ImGui::PushID("Transform2D");
+	if (auto* primitive = FindComponent<PrimitiveRenderer3D>(object); primitive && ImGui::TreeNodeEx("PrimitiveRenderer3D", componentFlags)) {
+		changed |= EditPrimitiveRenderer3D(*primitive);
+		ImGui::TreePop();
+	}
+	if (auto* light = FindComponent<PointLightComponent>(object); light && ImGui::TreeNodeEx("PointLight", componentFlags)) {
+		float color[]{ light->color.x, light->color.y, light->color.z };
+		if (ImGui::ColorEdit3("Color", color)) {
+			light->color = { color[0], color[1], color[2] };
+			changed = true;
+		}
+		changed |= EditFloat("Intensity", light->intensity, 0.0f);
+		changed |= EditFloat("Range", light->range, 0.001f);
+		ImGui::TreePop();
+	}
+	if (auto* world = FindComponent<ColliderWorldDesc>(object); world && ImGui::TreeNodeEx("ColliderWorld", componentFlags)) {
+		const bool settingsChanged = DrawColliderWorldSettings(object, *world);
+		ImGui::BeginDisabled(IsColliderWorldUsed(object.id));
+		const bool remove = ImGui::Button("Remove ColliderWorld");
+		ImGui::EndDisabled();
+		if (remove) {
+			std::erase_if(object.components, [](const auto& component) { return std::holds_alternative<ColliderWorldDesc>(component); });
+		}
+		if (settingsChanged || remove) {
+			rebuildPreview_ = true;
+			changed = true;
+		}
+		ImGui::TreePop();
+	}
+	if (auto* collider = FindComponent<Collider3D>(object); collider && ImGui::TreeNodeEx("Collider3D", componentFlags)) {
+		changed |= EditCollider3D(*collider, layout_);
+		if (ImGui::Button("Remove Collider")) {
+			std::erase_if(object.components, [](const auto& component) { return std::holds_alternative<Collider3D>(component); });
+			rebuildPreview_ = true;
+			changed = true;
+		}
+		ImGui::TreePop();
+	}
+	if (auto* transform = FindComponent<Transform2D>(object); transform && ImGui::TreeNodeEx("Transform2D", componentFlags)) {
 		changed |= EditVector2("Position", transform->translation);
 		changed |= ImGui::DragFloat("Rotation (rad)", &transform->rotation, 0.01f);
 		changed |= EditVector2("Scale", transform->scale, 0.01f);
-		ImGui::PopID();
+		ImGui::TreePop();
 	}
-	if (auto* sprite = FindComponent<SpriteRendererDesc>(object)) {
-		ImGui::SeparatorText("SpriteRenderer");
+	if (auto* sprite = FindComponent<SpriteRendererDesc>(object); sprite && ImGui::TreeNodeEx("SpriteRenderer", componentFlags)) {
 		changed |= EditVector2("Pivot", sprite->pivot, 0.01f, 0.0f, 1.0f);
 		ImGui::TextWrapped("%s", GetPathText(sprite->texturePath).c_str());
 		if (ImGui::Button("Choose texture...")) {
@@ -213,14 +440,19 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 				changed = true;
 			}
 		}
+		ImGui::TreePop();
 	}
+	ImGui::PopItemWidth();
 	ImGui::Spacing();
 	if (DrawAddComponent(object, pickAsset)) {
 		rebuildPreview_ = true;
 		changed = true;
 	}
 	ImGui::SameLine();
-	if (ImGui::Button("Remove object")) {
+	ImGui::BeginDisabled(FindComponent<ColliderWorldDesc>(object) && IsColliderWorldUsed(object.id, &object));
+	const bool removeObject = ImGui::Button("Remove object");
+	ImGui::EndDisabled();
+	if (removeObject) {
 		layout_.objects.erase(layout_.objects.begin() + static_cast<std::ptrdiff_t>(*selected_));
 		selected_.reset();
 		rebuildPreview_ = true;
@@ -248,13 +480,40 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 	}
 	if (ImGui::MenuItem("ModelRenderer...", nullptr, false, !FindComponent<ModelRendererDesc>(object))) {
 		if (auto path = pickAsset(true)) {
-			if (!FindComponent<Transform3D>(object)) {
-				object.components.emplace_back(Transform3D{});
-			}
+			EnsureTransform3D(object);
 			object.components.emplace_back(ModelRendererDesc{ .modelPath = std::move(*path) });
 			show3D_ = true;
 			added = true;
 		}
+	}
+	if (ImGui::MenuItem("PrimitiveRenderer3D", nullptr, false, !FindComponent<PrimitiveRenderer3D>(object))) {
+		EnsureTransform3D(object);
+		object.components.emplace_back(PrimitiveRenderer3D{});
+		show3D_ = true;
+		added = true;
+	}
+	if (ImGui::MenuItem("PointLight", nullptr, false, !FindComponent<PointLightComponent>(object))) {
+		EnsureTransform3D(object);
+		object.components.emplace_back(PointLightComponent{});
+		show3D_ = true;
+		added = true;
+	}
+	if (ImGui::MenuItem("ColliderWorld", nullptr, false, !FindComponent<ColliderWorldDesc>(object))) {
+		object.components.emplace_back(ColliderWorldDesc{});
+		added = true;
+	}
+	const auto owner = std::ranges::find_if(layout_.objects, [](const auto& entry) {
+		return FindComponent<ColliderWorldDesc>(entry) != nullptr;
+	});
+	const bool hasColliderWorld = owner != layout_.objects.end();
+	if (ImGui::MenuItem("Collider3D", nullptr, false, hasColliderWorld && !FindComponent<Collider3D>(object))) {
+		EnsureTransform3D(object);
+		object.components.emplace_back(Collider3D{ .worldId = owner->id });
+		show3D_ = true;
+		added = true;
+	}
+	if (!hasColliderWorld && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+		ImGui::SetTooltip("Add ColliderWorld to a GameObject first.");
 	}
 	if (ImGui::MenuItem("Transform2D", nullptr, false, !FindComponent<Transform2D>(object))) {
 		object.components.emplace_back(Transform2D{});
@@ -290,6 +549,15 @@ void WorldEditor::SyncObject(const GameObjectDesc& description) {
 	}
 	if (auto* renderer = object->GetComponent<SpriteRenderer>()) {
 		renderer->pivot = FindComponent<SpriteRendererDesc>(description)->pivot;
+	}
+	if (const auto* renderer = FindComponent<PrimitiveRenderer3D>(description)) {
+		object->SetComponent(*renderer);
+	}
+	if (const auto* light = FindComponent<PointLightComponent>(description)) {
+		object->SetComponent(*light);
+	}
+	if (const auto* collider = FindComponent<Collider3D>(description)) {
+		object->SetComponent(*collider);
 	}
 }
 
@@ -374,6 +642,13 @@ bool WorldEditor::DrawPreview(const std::filesystem::path& directory) {
 		if (changed) {
 			SyncObject(object);
 		}
+		if (show3D_) {
+			const auto* transform = FindComponent<Transform3D>(object);
+			const auto* collider = FindComponent<Collider3D>(object);
+			if (transform && collider) {
+				LevelEditorPreview::DrawCollider3D(collider->GetWorldShape(*transform), camera_, origin, size);
+			}
+		}
 	}
 
 	if (show3D_) {
@@ -407,18 +682,11 @@ bool WorldEditor::DrawGizmo(const ImVec2& origin, const ImVec2& size, GameObject
 	Matrix4x4 view;
 	Matrix4x4 projection;
 	if (show3D_) {
-		view = Math::Inverse(Math::MakeAffineMatrix(
-			{ 1.0f, 1.0f, 1.0f },
-			Math::MakeQuaternion(Vector3{ camera_.pitch, camera_.yaw, 0.0f }),
-			camera_.translation));
+		view = LevelEditorPreview::GetViewMatrix(camera_);
 		if (Math::Transform(translation, view).z <= camera_.param.nearClip && !ImGuizmo::IsUsingAny()) {
 			return false;
 		}
-		projection = Math::MakePerspectiveFovMatrix(
-			camera_.param.fovY,
-			camera_.param.aspectRatio,
-			camera_.param.nearClip,
-			camera_.param.farClip);
+		projection = LevelEditorPreview::GetProjectionMatrix(camera_);
 	} else {
 		view = Math::MakeTranslateMatrix({ 0.0f, 0.0f, 1.0f });
 		projection = { {

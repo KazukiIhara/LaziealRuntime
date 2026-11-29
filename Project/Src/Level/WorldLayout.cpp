@@ -2,10 +2,12 @@
 
 #include "File/JsonFile.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <unordered_set>
 #include <type_traits>
@@ -17,32 +19,39 @@ using namespace LGF;
 namespace {
 
 	using Json = nlohmann::json;
-	constexpr int kWorldLayoutVersion = 1;
+	constexpr int kWorldLayoutVersion = 2;
 
 	float ReadNumber(const Json& value) {
 		if (!value.is_number()) {
-			throw std::runtime_error("Transform components must be numbers.");
+			throw std::runtime_error("Component values must be numbers.");
 		}
 		const double number = value.get<double>();
 		constexpr double maximum = std::numeric_limits<float>::max();
 		if (!std::isfinite(number) || number < -maximum || number > maximum) {
-			throw std::runtime_error("Transform components must be finite floats.");
+			throw std::runtime_error("Component values must be finite floats.");
 		}
 		return static_cast<float>(number);
 	}
 
 	Vector3 ReadVector3(const Json& value) {
 		if (!value.is_array() || value.size() != 3u) {
-			throw std::runtime_error("Position and Scale must contain three numbers.");
+			throw std::runtime_error("Expected three numbers.");
 		}
 		return { ReadNumber(value[0]), ReadNumber(value[1]), ReadNumber(value[2]) };
 	}
 
 	Vector2 ReadVector2(const Json& value) {
 		if (!value.is_array() || value.size() != 2u) {
-			throw std::runtime_error("2D Position, Scale and Pivot must contain two numbers.");
+			throw std::runtime_error("Expected two numbers.");
 		}
 		return { ReadNumber(value[0]), ReadNumber(value[1]) };
+	}
+
+	Vector4 ReadColor(const Json& value) {
+		if (!value.is_array() || value.size() != 4u) {
+			throw std::runtime_error("Expected four color components.");
+		}
+		return { ReadNumber(value[0]), ReadNumber(value[1]), ReadNumber(value[2]), ReadNumber(value[3]) };
 	}
 
 	std::filesystem::path ReadAssetPath(const Json& value) {
@@ -53,6 +62,25 @@ namespace {
 	std::string WriteAssetPath(const std::filesystem::path& path) {
 		const std::u8string text = path.generic_u8string();
 		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+	}
+
+	Json WritePrimitiveRenderer3D(const PrimitiveRenderer3D& renderer) {
+		const auto& [r, g, b, a] = renderer.color;
+		Json value{ { "Type", "PrimitiveRenderer3D" }, { "Color", { r, g, b, a } } };
+		std::visit([&](const auto& shape) {
+			using T = std::decay_t<decltype(shape)>;
+			if constexpr (std::is_same_v<T, Box3D>) {
+				value["Shape"] = "Box";
+				value["Size"] = { shape.width, shape.height, shape.depth };
+			} else if constexpr (std::is_same_v<T, Sphere3D>) {
+				value["Shape"] = "Sphere";
+				value["Radius"] = shape.radius;
+			} else {
+				value["Shape"] = "Plane";
+				value["Size"] = { shape.width, shape.height };
+			}
+		}, renderer.shape);
+		return value;
 	}
 
 	Json WriteComponent(const GameObjectComponentDesc& component) {
@@ -75,6 +103,33 @@ namespace {
 				};
 			} else if constexpr (std::is_same_v<T, ModelRendererDesc>) {
 				return { { "Type", "ModelRenderer" }, { "Model", WriteAssetPath(value.modelPath) } };
+			} else if constexpr (std::is_same_v<T, PrimitiveRenderer3D>) {
+				return WritePrimitiveRenderer3D(value);
+			} else if constexpr (std::is_same_v<T, PointLightComponent>) {
+				return {
+					{ "Type", "PointLight" },
+					{ "Color", { value.color.x, value.color.y, value.color.z } },
+					{ "Intensity", value.intensity },
+					{ "Range", value.range },
+				};
+			} else if constexpr (std::is_same_v<T, ColliderWorldDesc>) {
+				return { { "Type", "ColliderWorld" }, { "Tags", value.tags } };
+			} else if constexpr (std::is_same_v<T, Collider3D>) {
+				const bool isBox = value.shape == Collider3D::Shape::Box;
+				Json collider{
+					{ "Type", "Collider3D" },
+					{ "Shape", isBox ? "Box" : "Sphere" },
+					{ "CenterOffset", { value.centerOffset.x, value.centerOffset.y, value.centerOffset.z } },
+					{ "World", value.worldId },
+					{ "Tag", value.tag },
+					{ "TargetTags", value.targetTags },
+				};
+				if (isBox) {
+					collider["Size"] = { value.size.x, value.size.y, value.size.z };
+				} else {
+					collider["Radius"] = value.radius;
+				}
+				return collider;
 			} else {
 				return {
 					{ "Type", "SpriteRenderer" },
@@ -105,6 +160,46 @@ namespace {
 		};
 	}
 
+	PrimitiveRenderer3D ReadPrimitiveRenderer3D(const Json& value) {
+		PrimitiveRenderer3D renderer;
+		const std::string shape = value.at("Shape").get<std::string>();
+		if (shape == "Box") {
+			const Vector3 size = ReadVector3(value.at("Size"));
+			renderer.shape.emplace<Box3D>(size.x, size.y, size.z);
+		} else if (shape == "Sphere") {
+			renderer.shape.emplace<Sphere3D>(ReadNumber(value.at("Radius")));
+		} else if (shape == "Plane") {
+			const Vector2 size = ReadVector2(value.at("Size"));
+			renderer.shape.emplace<Plane3D>(size.x, size.y);
+		} else {
+			throw std::runtime_error("Unknown primitive shape: " + shape);
+		}
+		if (value.contains("Color")) {
+			renderer.color = ReadColor(value.at("Color"));
+		}
+		return renderer;
+	}
+
+	Collider3D ReadCollider3D(const Json& value) {
+		Collider3D collider;
+		const std::string shape = value.at("Shape").get<std::string>();
+		if (shape == "Box") {
+			collider.size = ReadVector3(value.at("Size"));
+		} else if (shape == "Sphere") {
+			collider.shape = Collider3D::Shape::Sphere;
+			collider.radius = ReadNumber(value.at("Radius"));
+		} else {
+			throw std::runtime_error("Unknown collider shape: " + shape);
+		}
+		if (value.contains("CenterOffset")) {
+			collider.centerOffset = ReadVector3(value.at("CenterOffset"));
+		}
+		collider.worldId = value.value("World", std::string{});
+		collider.tag = value.value("Tag", collider.tag);
+		collider.targetTags = value.value("TargetTags", collider.targetTags);
+		return collider;
+	}
+
 	GameObjectComponentDesc ReadComponent(const Json& value) {
 		const std::string type = value.at("Type").get<std::string>();
 		if (type == "Transform3D") {
@@ -122,6 +217,28 @@ namespace {
 		}
 		if (type == "ModelRenderer") {
 			return ModelRendererDesc{ ReadAssetPath(value.at("Model")) };
+		}
+		if (type == "PrimitiveRenderer3D") {
+			return ReadPrimitiveRenderer3D(value);
+		}
+		if (type == "PointLight") {
+			PointLightComponent light;
+			if (value.contains("Color")) {
+				light.color = ReadVector3(value.at("Color"));
+			}
+			if (value.contains("Intensity")) {
+				light.intensity = ReadNumber(value.at("Intensity"));
+			}
+			if (value.contains("Range")) {
+				light.range = ReadNumber(value.at("Range"));
+			}
+			return light;
+		}
+		if (type == "ColliderWorld") {
+			return ColliderWorldDesc{ .tags = value.value("Tags", Collision::CollisionTagList{}) };
+		}
+		if (type == "Collider3D") {
+			return ReadCollider3D(value);
 		}
 		if (type == "Transform2D") {
 			Transform2D transform{};
@@ -146,16 +263,71 @@ namespace {
 		throw std::runtime_error("Unknown GameObject component: " + type);
 	}
 
+	bool IsPositive(float value) {
+		return std::isfinite(value) && value > 0.0f;
+	}
+
+	bool HasPositiveSize(const PrimitiveRenderer3D& renderer) {
+		return std::visit([](const auto& shape) {
+			using T = std::decay_t<decltype(shape)>;
+			if constexpr (std::is_same_v<T, Box3D>) {
+				return IsPositive(shape.width) && IsPositive(shape.height) && IsPositive(shape.depth);
+			} else if constexpr (std::is_same_v<T, Sphere3D>) {
+				return IsPositive(shape.radius);
+			} else {
+				return IsPositive(shape.width) && IsPositive(shape.height);
+			}
+		}, renderer.shape);
+	}
+
+	void MigrateColliderWorlds(WorldLayout& layout, std::map<std::string, ColliderWorldDesc>& worlds) {
+		if (worlds.empty()) {
+			return;
+		}
+		std::map<std::string, std::string> ids;
+		for (auto& [name, world] : worlds) {
+			std::string id = name;
+			for (std::size_t suffix = 2u; std::ranges::find(layout.objects, id, &GameObjectDesc::id) != layout.objects.end(); ++suffix) {
+				id = name + std::to_string(suffix);
+			}
+			ids.emplace(name, id);
+			GameObjectDesc owner{ .id = std::move(id), .name = name };
+			owner.components.emplace_back(std::move(world));
+			layout.objects.push_back(std::move(owner));
+		}
+		for (auto& object : layout.objects) {
+			for (auto& component : object.components) {
+				if (auto* collider = std::get_if<Collider3D>(&component)) {
+					const auto id = ids.find(collider->worldId);
+					if (id != ids.end()) {
+						collider->worldId = id->second;
+					}
+				}
+			}
+		}
+	}
+
 	void ValidateWorldLayout(const WorldLayout& layout) {
 		std::unordered_set<std::string_view> ids;
+		std::map<std::string_view, const ColliderWorldDesc*> worlds;
 		for (const GameObjectDesc& object : layout.objects) {
 			if (object.id.empty() || !ids.emplace(object.id).second) {
 				throw std::runtime_error("GameObject IDs must be nonempty and unique: " + object.id);
 			}
+			for (const auto& component : object.components) {
+				if (const auto* world = std::get_if<ColliderWorldDesc>(&component)) {
+					worlds.emplace(object.id, world);
+				}
+			}
+		}
+		for (const GameObjectDesc& object : layout.objects) {
 			std::array<bool, std::variant_size_v<GameObjectComponentDesc>> hasComponent{};
 			bool hasTransform3D = false;
 			bool hasTransform2D = false;
 			bool hasModelRenderer = false;
+			bool hasPrimitiveRenderer3D = false;
+			bool hasPointLight = false;
+			bool hasCollider3D = false;
 			bool hasSpriteRenderer = false;
 			for (const GameObjectComponentDesc& component : object.components) {
 				if (component.valueless_by_exception()) {
@@ -170,6 +342,40 @@ namespace {
 					if (model->modelPath.empty()) {
 						throw std::runtime_error("ModelRenderer requires a model path: " + object.id);
 					}
+				} else if (const auto* primitive = std::get_if<PrimitiveRenderer3D>(&component)) {
+					hasPrimitiveRenderer3D = true;
+					if (!HasPositiveSize(*primitive)) {
+						throw std::runtime_error("PrimitiveRenderer3D dimensions must be positive and finite: " + object.id);
+					}
+				} else if (const auto* light = std::get_if<PointLightComponent>(&component)) {
+					hasPointLight = true;
+					if (!std::isfinite(light->intensity) || light->intensity < 0.0f || !IsPositive(light->range)) {
+						throw std::runtime_error("PointLight requires nonnegative intensity and positive range: " + object.id);
+					}
+				} else if (const auto* world = std::get_if<ColliderWorldDesc>(&component)) {
+					std::unordered_set<std::string_view> tags{ "Default" };
+					for (const auto& tag : world->tags) {
+						if (tag.empty() || !tags.emplace(tag).second) {
+							throw std::runtime_error("ColliderWorld tags must be nonempty and unique: " + object.id + " / " + tag);
+						}
+					}
+				} else if (const auto* collider = std::get_if<Collider3D>(&component)) {
+					hasCollider3D = true;
+					const bool validSize = collider->shape == Collider3D::Shape::Box
+						? IsPositive(collider->size.x) && IsPositive(collider->size.y) && IsPositive(collider->size.z)
+						: collider->shape == Collider3D::Shape::Sphere && IsPositive(collider->radius);
+					if (!validSize) {
+						throw std::runtime_error("Collider3D dimensions must be positive and finite: " + object.id);
+					}
+					const auto target = worlds.find(collider->worldId);
+					if (target == worlds.end()) {
+						throw std::runtime_error("Collider3D requires a GameObject with ColliderWorld: " + object.id);
+					}
+					const auto& targetWorld = *target->second;
+					if (!targetWorld.HasTag(collider->tag) ||
+						std::ranges::any_of(collider->targetTags, [&](const auto& tag) { return !targetWorld.HasTag(tag); })) {
+						throw std::runtime_error("Collider3D tags must be registered in ColliderWorld " + collider->worldId + ": " + object.id);
+					}
 				} else if (const auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
 					hasSpriteRenderer = true;
 					if (sprite->texturePath.empty()) {
@@ -181,7 +387,7 @@ namespace {
 					}
 				} else if (std::holds_alternative<Transform3D>(component)) {
 					hasTransform3D = true;
-				} else {
+				} else if (std::holds_alternative<Transform2D>(component)) {
 					hasTransform2D = true;
 				}
 			}
@@ -189,12 +395,25 @@ namespace {
 			if (hasModelRenderer && !hasTransform3D) {
 				throw std::runtime_error("ModelRenderer requires Transform3D: " + object.id);
 			}
+			if (hasPrimitiveRenderer3D && !hasTransform3D) {
+				throw std::runtime_error("PrimitiveRenderer3D requires Transform3D: " + object.id);
+			}
+			if (hasPointLight && !hasTransform3D) {
+				throw std::runtime_error("PointLight requires Transform3D: " + object.id);
+			}
+			if (hasCollider3D && !hasTransform3D) {
+				throw std::runtime_error("Collider3D requires Transform3D: " + object.id);
+			}
 			if (hasSpriteRenderer && !hasTransform2D) {
 				throw std::runtime_error("SpriteRenderer requires Transform2D: " + object.id);
 			}
 		}
 	}
 
+}
+
+bool ColliderWorldDesc::HasTag(std::string_view tag) const {
+	return tag == "Default" || std::ranges::find(tags, tag) != tags.end();
 }
 
 WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
@@ -207,7 +426,7 @@ WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
 		throw std::runtime_error("Expected a WorldLayout document.");
 	}
 	const Json& version = root.at("Version");
-	if (!version.is_number_integer() || version != kWorldLayoutVersion) {
+	if (!version.is_number_integer() || (version != 1 && version != kWorldLayoutVersion)) {
 		throw std::runtime_error("Unsupported world layout version.");
 	}
 	const Json& objects = root.at("Objects");
@@ -216,6 +435,20 @@ WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
 	}
 
 	WorldLayout layout;
+	const bool hasLegacyWorlds = version == 1 && root.contains("ColliderWorlds");
+	std::map<std::string, ColliderWorldDesc> legacyWorlds;
+	if (hasLegacyWorlds) {
+		const Json& worlds = root.at("ColliderWorlds");
+		if (!worlds.is_array()) {
+			throw std::runtime_error("ColliderWorlds must be an array.");
+		}
+		for (const Json& world : worlds) {
+			const std::string name = world.at("Name").get<std::string>();
+			if (name.empty() || !legacyWorlds.emplace(name, ColliderWorldDesc{ .tags = world.value("Tags", Collision::CollisionTagList{}) }).second) {
+				throw std::runtime_error("ColliderWorld names must be nonempty and unique: " + name);
+			}
+		}
+	}
 	layout.objects.reserve(objects.size());
 	for (const Json& value : objects) {
 		GameObjectDesc object{
@@ -228,10 +461,26 @@ WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
 			throw std::runtime_error("GameObject Components must be an array: " + object.id);
 		}
 		for (const Json& component : components) {
-			object.components.push_back(ReadComponent(component));
+			auto description = ReadComponent(component);
+			if (auto* collider = std::get_if<Collider3D>(&description);
+				collider && version == 1 && !hasLegacyWorlds && !component.contains("World")) {
+				// 以前の形式では、Collider3Dはレベル内の共通ワールドに登録されていた。
+				collider->worldId = "Default";
+				auto& legacyWorld = legacyWorlds[collider->worldId];
+				if (!legacyWorld.HasTag(collider->tag)) {
+					legacyWorld.tags.push_back(collider->tag);
+				}
+				for (const auto& tag : collider->targetTags) {
+					if (!legacyWorld.HasTag(tag)) {
+						legacyWorld.tags.push_back(tag);
+					}
+				}
+			}
+			object.components.push_back(std::move(description));
 		}
 		layout.objects.push_back(std::move(object));
 	}
+	MigrateColliderWorlds(layout, legacyWorlds);
 	ValidateWorldLayout(layout);
 	return layout;
 }
@@ -286,19 +535,27 @@ GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std:
 				} catch (const std::exception& error) {
 					throw std::runtime_error("Failed to load the model for " + desc.id + ": " + error.what());
 				}
-			} else {
-				const auto& sprite = std::get<SpriteRendererDesc>(component);
-				const auto texturePath = (assetDirectory / sprite.texturePath).lexically_normal();
+			} else if (const auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
+				const auto texturePath = (assetDirectory / sprite->texturePath).lexically_normal();
 				try {
 					object->SetComponent(SpriteRenderer{
 						.texture = Texture(texturePath, TextureLoadDesc::Color()),
-						.pivot = sprite.pivot,
+						.pivot = sprite->pivot,
 					});
 				} catch (const std::exception& error) {
 					throw std::runtime_error("Failed to load the sprite for " + desc.id + ": " + error.what());
 				}
+			} else if (const auto* primitive = std::get_if<PrimitiveRenderer3D>(&component)) {
+				object->SetComponent(*primitive);
+			} else if (const auto* light = std::get_if<PointLightComponent>(&component)) {
+				object->SetComponent(*light);
+			} else if (const auto* colliderWorld = std::get_if<ColliderWorldDesc>(&component)) {
+				object->SetComponent(ColliderWorldComponent{ colliderWorld->tags });
+			} else if (const auto* collider = std::get_if<Collider3D>(&component)) {
+				object->SetComponent(*collider);
 			}
 		}
 	}
+	world.SyncColliders();
 	return world;
 }

@@ -1,6 +1,11 @@
 #pragma once
 
+#include "LGF/Collision/ColliderWorld.h"
+#include "LGF/Graphics/Box3D.h"
+#include "LGF/Graphics/Color.h"
 #include "LGF/Graphics/Model.h"
+#include "LGF/Graphics/Plane3D.h"
+#include "LGF/Graphics/Sphere3D.h"
 #include "LGF/Graphics/Texture.h"
 #include "LGF/Graphics/Transform2D.h"
 #include "LGF/Graphics/Transform3D.h"
@@ -13,12 +18,50 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace LGF {
 
 	struct ModelRenderer {
 		Model model;
+	};
+
+	struct PrimitiveRenderer3D {
+		std::variant<Box3D, Sphere3D, Plane3D> shape;
+		Vector4 color = Color::White;
+	};
+
+	struct PointLightComponent {
+		Vector3 color{ 1.0f, 1.0f, 1.0f };
+		float intensity = 1.0f;
+		float range = 10.0f;
+	};
+
+	class ColliderWorldComponent {
+	public:
+		explicit ColliderWorldComponent(const Collision::CollisionTagList& tags = {});
+		ColliderWorldComponent(ColliderWorldComponent&&) noexcept = default;
+		ColliderWorldComponent& operator=(ColliderWorldComponent&&) noexcept = default;
+
+	private:
+		friend class GameObjectWorld;
+
+		std::shared_ptr<Collision::ColliderWorld> world_;
+	};
+
+	struct Collider3D {
+		enum class Shape { Box, Sphere };
+
+		Shape shape = Shape::Box;
+		Vector3 centerOffset{};
+		Vector3 size{ 1.0f, 1.0f, 1.0f };
+		float radius = 0.5f;
+		std::string worldId;
+		Collision::CollisionTag tag = "Default";
+		Collision::CollisionTagList targetTags;
+
+		Collision::ColliderShape GetWorldShape(const Transform3D& transform) const;
 	};
 
 	struct SpriteRenderer {
@@ -73,6 +116,10 @@ namespace LGF {
 		std::tuple<
 			std::optional<Transform3D>,
 			std::optional<ModelRenderer>,
+			std::optional<PrimitiveRenderer3D>,
+			std::optional<PointLightComponent>,
+			std::optional<ColliderWorldComponent>,
+			std::optional<Collider3D>,
 			std::optional<Transform2D>,
 			std::optional<SpriteRenderer>> components_;
 	};
@@ -90,15 +137,36 @@ namespace LGF {
 		GameObject* Get(ObjectHandle handle);
 		const GameObject* Get(ObjectHandle handle) const;
 		std::size_t GetObjectCount() const;
+
+		const Collision::ColliderWorld* GetColliderWorld(std::string_view objectId) const;
+		/// <summary>Transform3Dの変更を、衝突イベントを更新せずコライダーに反映する。</summary>
+		void SyncColliders();
+		/// <summary>コライダーを同期して衝突イベントを更新する。</summary>
+		void StepCollisions();
+		Collision::ColliderHandle GetColliderHandle(ObjectHandle handle) const;
+		Collision::ColliderEvents GetCollisionEvents(ObjectHandle handle) const;
+
+		/// <summary>有効な点光源をフレームの上限まで追加する。Draw()からも呼ばれる。</summary>
+		void SetSceneLights() const;
 		void Draw() const;
 		void Draw2D() const;
 		void Draw3D() const;
 
 	private:
+		struct ColliderBinding {
+			std::weak_ptr<Collision::ColliderWorld> world;
+			Collision::ColliderHandle handle;
+			Collision::CollisionTag tag;
+			Collision::CollisionTagList targetTags;
+		};
+
 		struct Slot {
 			std::unique_ptr<GameObject> object;
 			uint32_t generation{};
+			std::optional<ColliderBinding> collider;
 		};
+
+		void RemoveCollider(Slot& slot);
 
 		std::vector<Slot> slots_;
 		std::vector<uint32_t> freeSlots_;

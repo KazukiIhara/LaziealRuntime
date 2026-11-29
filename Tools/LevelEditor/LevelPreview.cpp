@@ -31,7 +31,8 @@ void LevelPreview::Load(const LevelData& level, const Font2D& font) {
 			world_ = CreateGameObjectWorld(layout, level.worldLayoutPath.parent_path());
 			hasWorld3D_ = std::ranges::any_of(layout.objects, [](const GameObjectDesc& object) {
 				return std::ranges::any_of(object.components, [](const GameObjectComponentDesc& component) {
-					return std::holds_alternative<ModelRendererDesc>(component);
+					return std::holds_alternative<ModelRendererDesc>(component) ||
+						std::holds_alternative<PrimitiveRenderer3D>(component);
 				});
 			});
 		} catch (const std::exception& error) {
