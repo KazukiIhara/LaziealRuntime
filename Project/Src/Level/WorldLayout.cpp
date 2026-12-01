@@ -92,6 +92,19 @@ namespace {
 		return value;
 	}
 
+	Json WritePrimitiveRenderer2D(const PrimitiveRenderer2D& renderer) {
+		const auto& [r, g, b, a] = renderer.color;
+		Json value{ { "Type", "PrimitiveRenderer2D" }, { "Color", { r, g, b, a } } };
+		if (const auto* rectangle = std::get_if<PrimitiveRenderer2D::Rectangle>(&renderer.shape)) {
+			value["Shape"] = "Rectangle";
+			value["Size"] = { rectangle->size.x, rectangle->size.y };
+		} else {
+			value["Shape"] = "Circle";
+			value["Radius"] = std::get<PrimitiveRenderer2D::Circle>(renderer.shape).radius;
+		}
+		return value;
+	}
+
 	Json WriteComponent(const GameObjectComponentDesc& component) {
 		return std::visit([](const auto& value) -> Json {
 			using T = std::decay_t<decltype(value)>;
@@ -114,6 +127,8 @@ namespace {
 				return { { "Type", "ModelRenderer" }, { "Model", WriteAssetPath(value.modelPath) } };
 			} else if constexpr (std::is_same_v<T, PrimitiveRenderer3D>) {
 				return WritePrimitiveRenderer3D(value);
+			} else if constexpr (std::is_same_v<T, PrimitiveRenderer2D>) {
+				return WritePrimitiveRenderer2D(value);
 			} else if constexpr (std::is_same_v<T, PointLightComponent>) {
 				return {
 					{ "Type", "PointLight" },
@@ -207,6 +222,22 @@ namespace {
 		return renderer;
 	}
 
+	PrimitiveRenderer2D ReadPrimitiveRenderer2D(const Json& value) {
+		PrimitiveRenderer2D renderer;
+		const std::string shape = value.at("Shape").get<std::string>();
+		if (shape == "Rectangle") {
+			renderer.shape = PrimitiveRenderer2D::Rectangle{ .size = ReadVector2(value.at("Size")) };
+		} else if (shape == "Circle") {
+			renderer.shape = PrimitiveRenderer2D::Circle{ .radius = ReadNumber(value.at("Radius")) };
+		} else {
+			throw std::runtime_error("Unknown 2D primitive shape: " + shape);
+		}
+		if (value.contains("Color")) {
+			renderer.color = ReadColor(value.at("Color"));
+		}
+		return renderer;
+	}
+
 	Collider3D ReadCollider3D(const Json& value) {
 		Collider3D collider;
 		const std::string shape = value.at("Shape").get<std::string>();
@@ -267,6 +298,9 @@ namespace {
 		}
 		if (type == "PrimitiveRenderer3D") {
 			return ReadPrimitiveRenderer3D(value);
+		}
+		if (type == "PrimitiveRenderer2D") {
+			return ReadPrimitiveRenderer2D(value);
 		}
 		if (type == "PointLight") {
 			PointLightComponent light;
@@ -333,6 +367,13 @@ namespace {
 		}, renderer.shape);
 	}
 
+	bool HasPositiveSize(const PrimitiveRenderer2D& renderer) {
+		if (const auto* rectangle = std::get_if<PrimitiveRenderer2D::Rectangle>(&renderer.shape)) {
+			return IsPositive(rectangle->size.x) && IsPositive(rectangle->size.y);
+		}
+		return IsPositive(std::get<PrimitiveRenderer2D::Circle>(renderer.shape).radius);
+	}
+
 	void MigrateColliderWorlds(WorldLayout& layout, std::map<std::string, ColliderWorldDesc>& worlds) {
 		if (worlds.empty()) {
 			return;
@@ -392,6 +433,7 @@ namespace {
 			bool hasTransform2D = false;
 			bool hasModelRenderer = false;
 			bool hasPrimitiveRenderer3D = false;
+			bool hasPrimitiveRenderer2D = false;
 			bool hasPointLight = false;
 			bool hasCollider3D = false;
 			bool hasCollider2D = false;
@@ -413,6 +455,11 @@ namespace {
 					hasPrimitiveRenderer3D = true;
 					if (!HasPositiveSize(*primitive)) {
 						throw std::runtime_error("PrimitiveRenderer3D dimensions must be positive and finite: " + object.id);
+					}
+				} else if (const auto* primitive2D = std::get_if<PrimitiveRenderer2D>(&component)) {
+					hasPrimitiveRenderer2D = true;
+					if (!HasPositiveSize(*primitive2D)) {
+						throw std::runtime_error("PrimitiveRenderer2D dimensions must be positive and finite: " + object.id);
 					}
 				} else if (const auto* light = std::get_if<PointLightComponent>(&component)) {
 					hasPointLight = true;
@@ -469,6 +516,9 @@ namespace {
 			}
 			if (hasPrimitiveRenderer3D && !hasTransform3D) {
 				throw std::runtime_error("PrimitiveRenderer3D requires Transform3D: " + object.id);
+			}
+			if (hasPrimitiveRenderer2D && !hasTransform2D) {
+				throw std::runtime_error("PrimitiveRenderer2D requires Transform2D: " + object.id);
 			}
 			if (hasPointLight && !hasTransform3D) {
 				throw std::runtime_error("PointLight requires Transform3D: " + object.id);
@@ -628,6 +678,8 @@ GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std:
 				}
 			} else if (const auto* primitive = std::get_if<PrimitiveRenderer3D>(&component)) {
 				object->SetComponent(*primitive);
+			} else if (const auto* primitive2D = std::get_if<PrimitiveRenderer2D>(&component)) {
+				object->SetComponent(*primitive2D);
 			} else if (const auto* light = std::get_if<PointLightComponent>(&component)) {
 				object->SetComponent(*light);
 			} else if (const auto* colliderWorld = std::get_if<ColliderWorldDesc>(&component)) {

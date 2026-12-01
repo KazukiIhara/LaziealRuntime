@@ -1,4 +1,5 @@
 #include "LGF/GameObject.h"
+#include "LGF/Graphics/Circle2D.h"
 #include "LGF/Graphics/Graphics3D.h"
 #include "LGF/Graphics/PointLight.h"
 #include "LGF/Graphics/Sprite.h"
@@ -18,6 +19,21 @@ namespace {
 	auto& GetNativeScriptFactories() {
 		static std::map<std::string, NativeScriptFactory, std::less<>> factories;
 		return factories;
+	}
+
+	void DrawPrimitive2D(const PrimitiveRenderer2D& renderer, const Transform2D& transform) {
+		const Vector2 scale{ std::abs(transform.scale.x), std::abs(transform.scale.y) };
+		if (const auto* rectangle = std::get_if<PrimitiveRenderer2D::Rectangle>(&renderer.shape)) {
+			// Spriteと同じ描画経路で、テクスチャなしの矩形を中心から回転させる。
+			Sprite sprite;
+			sprite.size = rectangle->size * scale;
+			sprite.leftTop = transform.translation - sprite.size * 0.5f;
+			sprite.rotation = transform.rotation;
+			sprite.Draw(renderer.color);
+		} else if (const auto* circle = std::get_if<PrimitiveRenderer2D::Circle>(&renderer.shape)) {
+			// Collider2Dと同様、大きい方のスケールを半径に適用して円を保つ。
+			Circle2D{ transform.translation, circle->radius * std::max(scale.x, scale.y) }.Draw(renderer.color);
+		}
 	}
 
 }
@@ -448,8 +464,11 @@ void GameObjectWorld::Draw2D() const {
 		}
 		const GameObject& object = *slot.object;
 		const Transform2D* transform2D = object.GetComponent<Transform2D>();
+		if (!transform2D) {
+			continue;
+		}
 		const SpriteRenderer* spriteRenderer = object.GetComponent<SpriteRenderer>();
-		if (transform2D && spriteRenderer && spriteRenderer->texture.IsValid()) {
+		if (spriteRenderer && spriteRenderer->texture.IsValid()) {
 			const Vector2 textureSize{
 				static_cast<float>(spriteRenderer->texture.GetWidth()),
 				static_cast<float>(spriteRenderer->texture.GetHeight()),
@@ -462,6 +481,9 @@ void GameObjectWorld::Draw2D() const {
 			sprite.rotation = transform2D->rotation;
 			sprite.pivot = spriteRenderer->pivot;
 			sprite.Draw();
+		}
+		if (const auto* primitive = object.GetComponent<PrimitiveRenderer2D>()) {
+			DrawPrimitive2D(*primitive, *transform2D);
 		}
 	}
 }

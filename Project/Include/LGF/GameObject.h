@@ -33,6 +33,20 @@ namespace LGF {
 		Vector4 color = Color::White;
 	};
 
+	/// <summary>Transform2Dの位置を中心に、単色の2D図形を描画する。</summary>
+	struct PrimitiveRenderer2D {
+		struct Rectangle {
+			Vector2 size{ 32.0f, 32.0f };
+		};
+
+		struct Circle {
+			float radius = 16.0f;
+		};
+
+		std::variant<Rectangle, Circle> shape{ Rectangle{} };
+		Vector4 color = Color::White;
+	};
+
 	struct PointLightComponent {
 		Vector3 color{ 1.0f, 1.0f, 1.0f };
 		float intensity = 1.0f;
@@ -152,6 +166,7 @@ namespace LGF {
 			std::optional<Transform2D>,
 			std::optional<SpriteRenderer>,
 			std::optional<Collider2D>,
+			std::optional<PrimitiveRenderer2D>,
 			std::optional<NativeScriptComponent>> components_;
 	};
 

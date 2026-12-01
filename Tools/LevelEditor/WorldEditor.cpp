@@ -45,6 +45,12 @@ namespace {
 		}
 	}
 
+	void EnsureTransform2D(GameObjectDesc& object) {
+		if (!FindComponent<Transform2D>(object)) {
+			object.components.emplace_back(Transform2D{});
+		}
+	}
+
 	bool EditVector3(const char* label, Vector3& value, float speed) {
 		float components[]{ value.x, value.y, value.z };
 		if (!ImGui::DragFloat3(label, components, speed)) {
@@ -54,9 +60,9 @@ namespace {
 		return true;
 	}
 
-	bool EditFloat(const char* label, float& value, float minimum) {
+	bool EditFloat(const char* label, float& value, float minimum, float speed = 0.05f) {
 		float edited = value;
-		if (!ImGui::DragFloat(label, &edited, 0.05f) || !std::isfinite(edited)) {
+		if (!ImGui::DragFloat(label, &edited, speed) || !std::isfinite(edited)) {
 			return false;
 		}
 		edited = std::max(edited, minimum);
@@ -64,6 +70,15 @@ namespace {
 			return false;
 		}
 		value = edited;
+		return true;
+	}
+
+	bool EditColor(Vector4& value) {
+		float color[]{ value.x, value.y, value.z, value.w };
+		if (!ImGui::ColorEdit4("Color", color)) {
+			return false;
+		}
+		value = { color[0], color[1], color[2], color[3] };
 		return true;
 	}
 
@@ -89,11 +104,29 @@ namespace {
 			changed |= EditFloat("Width", plane->width, minimumSize);
 			changed |= EditFloat("Height", plane->height, minimumSize);
 		}
-		float color[]{ renderer.color.x, renderer.color.y, renderer.color.z, renderer.color.w };
-		if (ImGui::ColorEdit4("Color", color)) {
-			renderer.color = { color[0], color[1], color[2], color[3] };
-			changed = true;
+		changed |= EditColor(renderer.color);
+		return changed;
+	}
+
+	bool EditPrimitiveRenderer2D(PrimitiveRenderer2D& renderer) {
+		constexpr const char* shapes[]{ "Rectangle", "Circle" };
+		int shape = static_cast<int>(renderer.shape.index());
+		bool changed = ImGui::Combo("Shape", &shape, shapes, static_cast<int>(std::size(shapes)));
+		if (changed) {
+			if (shape == 0) {
+				renderer.shape = PrimitiveRenderer2D::Rectangle{};
+			} else {
+				renderer.shape = PrimitiveRenderer2D::Circle{};
+			}
 		}
+		constexpr float minimumSize = 0.001f;
+		if (auto* rectangle = std::get_if<PrimitiveRenderer2D::Rectangle>(&renderer.shape)) {
+			changed |= EditFloat("Width", rectangle->size.x, minimumSize, 1.0f);
+			changed |= EditFloat("Height", rectangle->size.y, minimumSize, 1.0f);
+		} else if (auto* circle = std::get_if<PrimitiveRenderer2D::Circle>(&renderer.shape)) {
+			changed |= EditFloat("Radius", circle->radius, minimumSize, 1.0f);
+		}
+		changed |= EditColor(renderer.color);
 		return changed;
 	}
 
@@ -542,6 +575,10 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 		changed |= EditVector2("Scale", transform->scale, 0.01f);
 		ImGui::TreePop();
 	}
+	if (auto* primitive = FindComponent<PrimitiveRenderer2D>(object); primitive && ImGui::TreeNodeEx("PrimitiveRenderer2D", componentFlags)) {
+		changed |= EditPrimitiveRenderer2D(*primitive);
+		ImGui::TreePop();
+	}
 	if (auto* collider = FindComponent<Collider2D>(object); collider && ImGui::TreeNodeEx("Collider2D", componentFlags)) {
 		changed |= EditCollider2D(*collider, layout_);
 		if (ImGui::Button("Remove Collider")) {
@@ -659,9 +696,7 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 		added = true;
 	}
 	if (ImGui::MenuItem("Collider2D", nullptr, false, hasColliderWorld && !FindComponent<Collider2D>(object))) {
-		if (!FindComponent<Transform2D>(object)) {
-			object.components.emplace_back(Transform2D{});
-		}
+		EnsureTransform2D(object);
 		object.components.emplace_back(Collider2D{ .worldId = owner->id });
 		show3D_ = false;
 		added = true;
@@ -671,13 +706,17 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 	}
 	if (ImGui::MenuItem("SpriteRenderer...", nullptr, false, !FindComponent<SpriteRendererDesc>(object))) {
 		if (auto path = pickAsset(false)) {
-			if (!FindComponent<Transform2D>(object)) {
-				object.components.emplace_back(Transform2D{});
-			}
+			EnsureTransform2D(object);
 			object.components.emplace_back(SpriteRendererDesc{ .texturePath = std::move(*path) });
 			show3D_ = false;
 			added = true;
 		}
+	}
+	if (ImGui::MenuItem("PrimitiveRenderer2D", nullptr, false, !FindComponent<PrimitiveRenderer2D>(object))) {
+		EnsureTransform2D(object);
+		object.components.emplace_back(PrimitiveRenderer2D{});
+		show3D_ = false;
+		added = true;
 	}
 	if (ImGui::BeginMenu("NativeScript", !layout_.scriptIds.empty() && !FindComponent<NativeScriptDesc>(object))) {
 		for (const auto& id : layout_.scriptIds) {
@@ -713,6 +752,9 @@ void WorldEditor::SyncObject(const GameObjectDesc& description) {
 		renderer->pivot = FindComponent<SpriteRendererDesc>(description)->pivot;
 	}
 	if (const auto* renderer = FindComponent<PrimitiveRenderer3D>(description)) {
+		object->SetComponent(*renderer);
+	}
+	if (const auto* renderer = FindComponent<PrimitiveRenderer2D>(description)) {
 		object->SetComponent(*renderer);
 	}
 	if (const auto* light = FindComponent<PointLightComponent>(description)) {
