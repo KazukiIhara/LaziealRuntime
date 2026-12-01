@@ -6,10 +6,6 @@
 #include "Core/Config/RuntimeConfigLoader.h"
 #include "Core/Framework/Framework.h"
 
-namespace LGF::Detail {
-	Framework& GetFramework();
-}
-
 int LGF::Run(MainFunction mainFunction) {
 	return Run(mainFunction, "RuntimeSetting.ini");
 }

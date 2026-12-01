@@ -178,7 +178,7 @@ LevelIoResult LGF::LoadLevelData(const std::filesystem::path& filePath, LevelDat
 			return MakeError(filePath, "Unsupported level data version.");
 		}
 		const auto readPath = [&root](const char* name) {
-			const std::string path = root.at(name).get<std::string>();
+			const std::string path = root.value(name, std::string{});
 			return std::filesystem::path(std::u8string(path.begin(), path.end()));
 		};
 		level = LevelData{

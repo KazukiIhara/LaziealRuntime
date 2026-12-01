@@ -15,7 +15,7 @@ public:
 
 	void Open(LGF::WorldLayout layout);
 	LGF::WorldLayout& GetLayout();
-	bool Draw(const std::filesystem::path& directory, const AssetPicker& pickAsset);
+	bool Draw(const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar);
 
 private:
 	enum class Operation { Move, Rotate, Scale };
@@ -23,6 +23,7 @@ private:
 
 	void AddGameObject(ObjectPreset preset);
 	bool DrawObjectList();
+	bool DrawScriptIds();
 	bool DrawColliderWorldSettings(const LGF::GameObjectDesc& owner, LGF::ColliderWorldDesc& world);
 	bool IsColliderWorldUsed(std::string_view id, const LGF::GameObjectDesc* ignored = nullptr) const;
 	bool DrawInspector(const AssetPicker& pickAsset);

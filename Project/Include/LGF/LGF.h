@@ -12,6 +12,7 @@
 #include "LGF/Parameter.h"
 #include "LGF/Scene.h"
 #include "LGF/Level.h"
+#include "LGF/LevelPlayer.h"
 #include "LGF/GameObject.h"
 #include "LGF/WorldLayout.h"
 #include "LGF/Collision.h"

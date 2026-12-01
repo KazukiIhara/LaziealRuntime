@@ -21,6 +21,15 @@ namespace {
 	using Json = nlohmann::json;
 	constexpr int kWorldLayoutVersion = 2;
 
+	void ValidateScriptIds(const std::vector<std::string>& scriptIds) {
+		std::unordered_set<std::string_view> uniqueIds;
+		for (const auto& id : scriptIds) {
+			if (id.empty() || !uniqueIds.insert(id).second) {
+				throw std::runtime_error("World layout ScriptIds must be nonempty and unique: " + id);
+			}
+		}
+	}
+
 	float ReadNumber(const Json& value) {
 		if (!value.is_number()) {
 			throw std::runtime_error("Component values must be numbers.");
@@ -112,6 +121,8 @@ namespace {
 					{ "Intensity", value.intensity },
 					{ "Range", value.range },
 				};
+			} else if constexpr (std::is_same_v<T, NativeScriptDesc>) {
+				return { { "Type", "NativeScript" }, { "ScriptId", value.scriptId } };
 			} else if constexpr (std::is_same_v<T, ColliderWorldDesc>) {
 				return { { "Type", "ColliderWorld" }, { "Tags", value.tags } };
 			} else if constexpr (std::is_same_v<T, Collider3D>) {
@@ -237,6 +248,9 @@ namespace {
 		if (type == "ColliderWorld") {
 			return ColliderWorldDesc{ .tags = value.value("Tags", Collision::CollisionTagList{}) };
 		}
+		if (type == "NativeScript") {
+			return NativeScriptDesc{ .scriptId = value.at("ScriptId").get<std::string>() };
+		}
 		if (type == "Collider3D") {
 			return ReadCollider3D(value);
 		}
@@ -352,6 +366,10 @@ namespace {
 					if (!std::isfinite(light->intensity) || light->intensity < 0.0f || !IsPositive(light->range)) {
 						throw std::runtime_error("PointLight requires nonnegative intensity and positive range: " + object.id);
 					}
+				} else if (const auto* script = std::get_if<NativeScriptDesc>(&component)) {
+					if (script->scriptId.empty()) {
+						throw std::runtime_error("NativeScript requires a ScriptId: " + object.id);
+					}
 				} else if (const auto* world = std::get_if<ColliderWorldDesc>(&component)) {
 					std::unordered_set<std::string_view> tags{ "Default" };
 					for (const auto& tag : world->tags) {
@@ -435,6 +453,8 @@ WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
 	}
 
 	WorldLayout layout;
+	layout.scriptIds = root.value("ScriptIds", std::vector<std::string>{});
+	ValidateScriptIds(layout.scriptIds);
 	const bool hasLegacyWorlds = version == 1 && root.contains("ColliderWorlds");
 	std::map<std::string, ColliderWorldDesc> legacyWorlds;
 	if (hasLegacyWorlds) {
@@ -487,6 +507,7 @@ WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
 
 void LGF::SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayout& layout) {
 	ValidateWorldLayout(layout);
+	ValidateScriptIds(layout.scriptIds);
 	Json objects = Json::array();
 	for (const GameObjectDesc& object : layout.objects) {
 		Json components = Json::array();
@@ -503,15 +524,18 @@ void LGF::SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayo
 			{ "Components", std::move(components) },
 		});
 	}
-	const Json root{
+	Json root{
 		{ "Type", "WorldLayout" },
 		{ "Version", kWorldLayoutVersion },
 		{ "Objects", std::move(objects) },
 	};
+	if (!layout.scriptIds.empty()) {
+		root["ScriptIds"] = layout.scriptIds;
+	}
 	Internal::WriteJsonFile(filePath, root.dump(2));
 }
 
-GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory) {
+GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory, WorldLayoutMode mode) {
 	ValidateWorldLayout(layout);
 	GameObjectWorld world;
 	for (const GameObjectDesc& desc : layout.objects) {
@@ -557,5 +581,14 @@ GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std:
 		}
 	}
 	world.SyncColliders();
+	if (mode == WorldLayoutMode::Game) {
+		for (const auto& object : layout.objects) {
+			for (const auto& component : object.components) {
+				if (const auto* script = std::get_if<NativeScriptDesc>(&component)) {
+					world.AttachNativeScript(world.FindHandle(object.id), script->scriptId);
+				}
+			}
+		}
+	}
 	return world;
 }

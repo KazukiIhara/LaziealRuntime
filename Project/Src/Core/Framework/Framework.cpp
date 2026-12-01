@@ -194,6 +194,9 @@ void Framework::BeginFrame() {
 	timeSystem_->BeginFrame();
 	inputSystem_->BeginFrame();
 	graphicsSystem_->BeginFrame();
+	if (level_) {
+		level_->isDrawnThisFrame = false;
+	}
 	if (level_ && level_->ui) {
 		level_->ui->world.Update({
 			.cursorPosition = Cursor::Pos(),
@@ -203,13 +206,18 @@ void Framework::BeginFrame() {
 	}
 }
 
-void Framework::EndFrame() {
-	if (level_) {
+void Framework::DrawLevel() {
+	if (isFrameStarted_ && level_ && !level_->isDrawnThisFrame) {
+		level_->isDrawnThisFrame = true;
 		level_->objects.Draw();
 		if (level_->ui) {
 			level_->ui->world.Draw();
 		}
 	}
+}
+
+void Framework::EndFrame() {
+	DrawLevel();
 	inputSystem_->EndFrame();
 	graphicsSystem_->EndFrame();
 }

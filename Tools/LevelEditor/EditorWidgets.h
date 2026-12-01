@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #include <imgui.h>
 
@@ -12,6 +13,10 @@ namespace LevelEditorWidgets {
 	inline std::string GetPathText(const std::filesystem::path& path) {
 		const std::u8string text = path.generic_u8string();
 		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
+	}
+
+	inline std::filesystem::path PathFromText(std::string_view text) {
+		return std::filesystem::path(std::u8string(text.begin(), text.end()));
 	}
 
 	inline bool EditVector2(const char* label, LGF::Vector2& value, float speed = 1.0f, float minimum = 0.0f, float maximum = 0.0f) {

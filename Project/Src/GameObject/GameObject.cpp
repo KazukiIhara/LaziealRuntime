@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <stdexcept>
 
 using namespace LGF;
 
@@ -14,6 +15,23 @@ namespace {
 	// レベルの入れ替えや別のWorldでも、古いハンドルが新しい個体を指さないようにする。
 	std::atomic_uint64_t g_nextGeneration{ 1u };
 
+	auto& GetNativeScriptFactories() {
+		static std::map<std::string, NativeScriptFactory, std::less<>> factories;
+		return factories;
+	}
+
+}
+
+bool LGF::RegisterNativeScript(std::string_view scriptId, NativeScriptFactory factory) {
+	return !scriptId.empty() && factory && GetNativeScriptFactories().emplace(std::string(scriptId), factory).second;
+}
+
+GameObject* NativeScriptContext::GetObject() const {
+	return world.Get(owner);
+}
+
+NativeScriptComponent::NativeScriptComponent(std::unique_ptr<NativeScript> script) :
+	script_(std::move(script)) {
 }
 
 ColliderWorldComponent::ColliderWorldComponent(const Collision::CollisionTagList& tags)
@@ -97,6 +115,12 @@ bool GameObjectWorld::Remove(ObjectHandle handle) {
 	if (!object) {
 		return false;
 	}
+	if (isUpdatingNativeScripts_) {
+		if (std::ranges::find(pendingRemovals_, handle) == pendingRemovals_.end()) {
+			pendingRemovals_.push_back(handle);
+		}
+		return true;
+	}
 	freeSlots_.push_back(handle.index);
 	handles_.erase(object->GetId());
 	Slot& slot = slots_[handle.index];
@@ -105,7 +129,15 @@ bool GameObjectWorld::Remove(ObjectHandle handle) {
 	return true;
 }
 
-ObjectHandle GameObjectWorld::Find(std::string_view id) const {
+GameObject* GameObjectWorld::Find(std::string_view id) {
+	return Get(FindHandle(id));
+}
+
+const GameObject* GameObjectWorld::Find(std::string_view id) const {
+	return Get(FindHandle(id));
+}
+
+ObjectHandle GameObjectWorld::FindHandle(std::string_view id) const {
 	const auto found = handles_.find(id);
 	return found != handles_.end() ? found->second : ObjectHandle{};
 }
@@ -127,7 +159,7 @@ std::size_t GameObjectWorld::GetObjectCount() const {
 }
 
 const Collision::ColliderWorld* GameObjectWorld::GetColliderWorld(std::string_view objectId) const {
-	const GameObject* object = Get(Find(objectId));
+	const GameObject* object = Find(objectId);
 	const auto* world = object ? object->GetComponent<ColliderWorldComponent>() : nullptr;
 	return world ? world->world_.get() : nullptr;
 }
@@ -154,7 +186,7 @@ void GameObjectWorld::SyncColliders() {
 			RemoveCollider(slot);
 			continue;
 		}
-		const GameObject* owner = Get(Find(collider->worldId));
+		const GameObject* owner = Find(collider->worldId);
 		const auto* component = owner ? owner->GetComponent<ColliderWorldComponent>() : nullptr;
 		auto* world = component ? component->world_.get() : nullptr;
 		if (!world) {
@@ -226,6 +258,110 @@ Collision::ColliderEvents GameObjectWorld::GetCollisionEvents(ObjectHandle handl
 	const ColliderBinding& binding = *slots_[handle.index].collider;
 	const auto world = binding.world.lock();
 	return world ? world->GetEvents(binding.handle) : Collision::ColliderEvents{};
+}
+
+void GameObjectWorld::AttachNativeScript(ObjectHandle handle, std::string_view scriptId) {
+	GameObject* object = Get(handle);
+	if (!object) {
+		throw std::invalid_argument("NativeScript requires a valid GameObject.");
+	}
+	const auto factory = GetNativeScriptFactories().find(scriptId);
+	auto script = factory == GetNativeScriptFactories().end() ? nullptr : factory->second();
+	if (!script) {
+		throw std::runtime_error("NativeScript is not registered or could not be created: " +
+			object->GetId() + " / " + std::string(scriptId));
+	}
+	object->SetComponent(NativeScriptComponent{ std::move(script) });
+}
+
+bool GameObjectWorld::IsUpdatingNativeScripts() const {
+	return isUpdatingNativeScripts_;
+}
+
+void GameObjectWorld::FinishNativeScriptUpdate() {
+	isUpdatingNativeScripts_ = false;
+	for (const auto handle : std::exchange(pendingRemovals_, {})) {
+		Remove(handle);
+	}
+}
+
+void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPlayer) {
+	if (isUpdatingNativeScripts_) {
+		throw std::logic_error("NativeScript update cannot be nested.");
+	}
+	std::vector<ObjectHandle> owners;
+	for (std::size_t index = 0u; index < slots_.size(); ++index) {
+		const Slot& slot = slots_[index];
+		if (slot.object && slot.object->GetComponent<NativeScriptComponent>()) {
+			owners.push_back({ static_cast<uint32_t>(index), slot.generation });
+		}
+	}
+
+	isUpdatingNativeScripts_ = true;
+	try {
+		for (const auto owner : owners) {
+			auto* component = Get(owner)->GetComponent<NativeScriptComponent>();
+			if (component && component->script_ && !component->isInitialized_) {
+				component->isInitialized_ = true;
+				const auto script = component->script_;
+				script->Initialize({ *this, owner, levelPlayer });
+			}
+		}
+		for (const auto owner : owners) {
+			GameObject* object = Get(owner);
+			auto* component = object->GetComponent<NativeScriptComponent>();
+			if (object->IsEnabled() && component && component->script_ && component->isInitialized_ && !component->isStarted_) {
+				component->isStarted_ = true;
+				const auto script = component->script_;
+				script->Start({ *this, owner, levelPlayer });
+			}
+		}
+		for (const auto owner : owners) {
+			GameObject* object = Get(owner);
+			const auto* component = object->GetComponent<NativeScriptComponent>();
+			if (object->IsEnabled() && component && component->isStarted_) {
+				const auto script = component->script_;
+				script->Update({ *this, owner, levelPlayer }, deltaTime);
+			}
+		}
+		StepCollisions();
+
+		using CollisionCallback = void (NativeScript::*)(const NativeScriptContext&, const Collision::ColliderCollision&);
+		struct PendingCollision {
+			ObjectHandle owner;
+			std::shared_ptr<NativeScript> script;
+			Collision::ColliderCollision collision;
+			CollisionCallback callback;
+		};
+		std::vector<PendingCollision> pendingCollisions;
+		for (const auto owner : owners) {
+			const GameObject* object = Get(owner);
+			const auto* component = object->GetComponent<NativeScriptComponent>();
+			if (!object->IsEnabled() || !component || !component->isStarted_) {
+				continue;
+			}
+			const auto events = GetCollisionEvents(owner);
+			const auto append = [&](std::span<const Collision::ColliderCollision> collisions, CollisionCallback callback) {
+				for (const auto& collision : collisions) {
+					pendingCollisions.push_back({ owner, component->script_, collision, callback });
+				}
+			};
+			append(events.enter, &NativeScript::OnCollisionEnter);
+			append(events.stay, &NativeScript::OnCollisionStay);
+			append(events.exit, &NativeScript::OnCollisionExit);
+		}
+		for (const auto& event : pendingCollisions) {
+			const GameObject* object = Get(event.owner);
+			const auto* component = object->GetComponent<NativeScriptComponent>();
+			if (object->IsEnabled() && component && component->script_ == event.script) {
+				((*event.script).*event.callback)({ *this, event.owner, levelPlayer }, event.collision);
+			}
+		}
+	} catch (...) {
+		FinishNativeScriptUpdate();
+		throw;
+	}
+	FinishNativeScriptUpdate();
 }
 
 void GameObjectWorld::SetSceneLights() const {

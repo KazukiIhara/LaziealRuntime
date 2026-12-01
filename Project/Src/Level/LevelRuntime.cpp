@@ -7,6 +7,7 @@
 
 #include <array>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 
 using namespace LGF;
@@ -20,29 +21,35 @@ namespace {
 		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 	}
 
-	Font2D LoadLevelFont() {
-		const std::filesystem::path projectFont = "Assets/Fonts/NotoSansJP/NotoSansJP-wght.ttf";
-		if (std::filesystem::is_regular_file(projectFont)) {
-			return Font2D(projectFont, 22u);
-		}
-		std::array<wchar_t, MAX_PATH> windowsDirectory{};
-		const UINT length = GetWindowsDirectoryW(windowsDirectory.data(), static_cast<UINT>(windowsDirectory.size()));
-		if (length == 0u || length >= windowsDirectory.size()) {
-			return {};
-		}
-		return Font2D(std::filesystem::path(windowsDirectory.data()) / "Fonts/segoeui.ttf", 22u);
-	}
-
 	std::filesystem::path ResolveReference(const std::filesystem::path& reference, const std::filesystem::path& directory) {
 		return reference.empty() ? std::filesystem::path{} : (directory / reference).lexically_normal();
 	}
 
 }
 
+std::filesystem::path LGF::Detail::ResolveLevelPath(const std::filesystem::path& fileName) {
+	return std::filesystem::absolute(std::filesystem::path(kDefaultLevelDirectory) / fileName).lexically_normal();
+}
+
+Font2D LGF::Detail::LoadLevelFont() {
+	const std::filesystem::path projectFont = "Assets/Fonts/NotoSansJP/NotoSansJP-wght.ttf";
+	if (std::filesystem::is_regular_file(projectFont)) {
+		return Font2D(projectFont, 22u);
+	}
+	std::array<wchar_t, MAX_PATH> windowsDirectory{};
+	const UINT length = GetWindowsDirectoryW(windowsDirectory.data(), static_cast<UINT>(windowsDirectory.size()));
+	if (length == 0u || length >= windowsDirectory.size()) {
+		return {};
+	}
+	return Font2D(std::filesystem::path(windowsDirectory.data()) / "Fonts/segoeui.ttf", 22u);
+}
+
 LevelIoResult Framework::SetLevelData(const std::filesystem::path& fileName) {
+	if (level_ && level_->objects.IsUpdatingNativeScripts()) {
+		return { .message = "Change the level after updating NativeScripts." };
+	}
 	try {
-		const std::filesystem::path filePath =
-			std::filesystem::absolute(std::filesystem::path(kDefaultLevelDirectory) / fileName).lexically_normal();
+		const std::filesystem::path filePath = Detail::ResolveLevelPath(fileName);
 		auto nextLevel = std::make_unique<Detail::LevelRuntime>();
 		const LevelIoResult result = LoadLevelData(filePath, nextLevel->data);
 		if (!result) {
@@ -64,7 +71,7 @@ LevelIoResult Framework::SetLevelData(const std::filesystem::path& fileName) {
 			const std::filesystem::path uiDirectory = data.uiLayoutPath.parent_path();
 			nextLevel->ui = CreateUIWorld2D(
 				layout,
-				LoadLevelFont(),
+				Detail::LoadLevelFont(),
 				[&uiDirectory](std::string_view reference) {
 					const std::filesystem::path texturePath(std::u8string(reference.begin(), reference.end()));
 					return Texture(ResolveReference(texturePath, uiDirectory), TextureLoadDesc::Color());
@@ -82,6 +89,9 @@ LevelIoResult Framework::SetLevelData(const std::filesystem::path& fileName) {
 }
 
 void Framework::ClearLevelData() {
+	if (level_ && level_->objects.IsUpdatingNativeScripts()) {
+		throw std::logic_error("Clear the level after updating NativeScripts.");
+	}
 	level_.reset();
 }
 

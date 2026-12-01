@@ -9,6 +9,7 @@
 #include "LGF/Graphics/Texture.h"
 #include "LGF/Graphics/Transform2D.h"
 #include "LGF/Graphics/Transform3D.h"
+#include "LGF/NativeScript.h"
 #include "LGF/ObjectHandle.h"
 
 #include <map>
@@ -70,6 +71,20 @@ namespace LGF {
 		Vector2 pivot{ 0.5f, 0.5f };
 	};
 
+	class NativeScriptComponent {
+	public:
+		explicit NativeScriptComponent(std::unique_ptr<NativeScript> script);
+		NativeScriptComponent(NativeScriptComponent&&) noexcept = default;
+		NativeScriptComponent& operator=(NativeScriptComponent&&) noexcept = default;
+
+	private:
+		friend class GameObjectWorld;
+
+		std::shared_ptr<NativeScript> script_;
+		bool isInitialized_{};
+		bool isStarted_{};
+	};
+
 	/// <summary>1つのレベルに属するオブジェクト。種類ごとにコンポーネントを1つ持てる。</summary>
 	class GameObject {
 	public:
@@ -121,7 +136,8 @@ namespace LGF {
 			std::optional<ColliderWorldComponent>,
 			std::optional<Collider3D>,
 			std::optional<Transform2D>,
-			std::optional<SpriteRenderer>> components_;
+			std::optional<SpriteRenderer>,
+			std::optional<NativeScriptComponent>> components_;
 	};
 
 	/// <summary>個体を所有し、ハンドルの解決と描画を行う。</summary>
@@ -133,7 +149,9 @@ namespace LGF {
 
 		ObjectHandle Add(std::string id, std::string name = {}, bool enabled = true);
 		bool Remove(ObjectHandle handle);
-		ObjectHandle Find(std::string_view id) const;
+		GameObject* Find(std::string_view id);
+		const GameObject* Find(std::string_view id) const;
+		ObjectHandle FindHandle(std::string_view id) const;
 		GameObject* Get(ObjectHandle handle);
 		const GameObject* Get(ObjectHandle handle) const;
 		std::size_t GetObjectCount() const;
@@ -145,6 +163,11 @@ namespace LGF {
 		void StepCollisions();
 		Collision::ColliderHandle GetColliderHandle(ObjectHandle handle) const;
 		Collision::ColliderEvents GetCollisionEvents(ObjectHandle handle) const;
+
+		void AttachNativeScript(ObjectHandle handle, std::string_view scriptId);
+		/// <summary>スクリプトの更新、衝突判定、衝突イベントの通知を行う。</summary>
+		void UpdateNativeScripts(float deltaTime, LevelPlayer* levelPlayer = nullptr);
+		bool IsUpdatingNativeScripts() const;
 
 		/// <summary>有効な点光源をフレームの上限まで追加する。Draw()からも呼ばれる。</summary>
 		void SetSceneLights() const;
@@ -167,10 +190,13 @@ namespace LGF {
 		};
 
 		void RemoveCollider(Slot& slot);
+		void FinishNativeScriptUpdate();
 
 		std::vector<Slot> slots_;
 		std::vector<uint32_t> freeSlots_;
 		std::map<std::string, ObjectHandle, std::less<>> handles_;
+		std::vector<ObjectHandle> pendingRemovals_;
+		bool isUpdatingNativeScripts_{};
 	};
 
 }

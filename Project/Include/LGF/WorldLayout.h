@@ -3,7 +3,9 @@
 #include "LGF/GameObject.h"
 
 #include <filesystem>
+#include <string>
 #include <variant>
+#include <vector>
 
 namespace LGF {
 
@@ -22,6 +24,10 @@ namespace LGF {
 		bool HasTag(std::string_view tag) const;
 	};
 
+	struct NativeScriptDesc {
+		std::string scriptId;
+	};
+
 	using GameObjectComponentDesc = std::variant<
 		Transform3D,
 		ModelRendererDesc,
@@ -30,7 +36,10 @@ namespace LGF {
 		ColliderWorldDesc,
 		Collider3D,
 		Transform2D,
-		SpriteRendererDesc>;
+		SpriteRendererDesc,
+		NativeScriptDesc>;
+
+	enum class WorldLayoutMode { Game, Preview };
 
 	struct GameObjectDesc {
 		std::string id;
@@ -41,12 +50,15 @@ namespace LGF {
 
 	struct WorldLayout {
 		std::vector<GameObjectDesc> objects;
+		/// <summary>World EditorでNativeScriptの割り当て候補として使うID。</summary>
+		std::vector<std::string> scriptIds;
 	};
 
 	WorldLayout LoadWorldLayout(const std::filesystem::path& filePath);
 	void SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayout& layout);
 
 	/// <summary>配置からWorldを作る。アセットの相対パスはassetDirectoryを基準に解決する。</summary>
-	GameObjectWorld CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory);
+	GameObjectWorld CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory,
+		WorldLayoutMode mode = WorldLayoutMode::Game);
 
 }

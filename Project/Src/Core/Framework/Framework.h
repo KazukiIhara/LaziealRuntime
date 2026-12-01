@@ -41,6 +41,7 @@ namespace LGF {
 		UIWorld* GetLevelUIWorld();
 		UIHandle FindLevelUIElement(std::string_view id) const;
 		GameObjectWorld* GetLevelGameObjectWorld();
+		void DrawLevel();
 
 		double GetDeltaTime() const;
 		bool SetWindowTitle(std::wstring_view title);
@@ -65,5 +66,10 @@ namespace LGF {
 		std::unique_ptr<TimeSystem> timeSystem_;
 		bool isFrameStarted_ = false;
 	};
+
+	namespace Detail {
+		/// <summary>Runtimeが保持するFrameworkを取得する。</summary>
+		Framework& GetFramework();
+	}
 
 }

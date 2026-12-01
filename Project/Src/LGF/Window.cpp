@@ -2,10 +2,6 @@
 
 #include "Core/Framework/Framework.h"
 
-namespace LGF::Detail {
-	Framework& GetFramework();
-}
-
 bool LGF::Window::SetTitle(std::wstring_view title) {
 	return Detail::GetFramework().SetWindowTitle(title);
 }

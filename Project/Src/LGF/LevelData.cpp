@@ -2,10 +2,6 @@
 
 #include "Core/Framework/Framework.h"
 
-namespace LGF::Detail {
-	Framework& GetFramework();
-}
-
 LGF::LevelIoResult LGF::SetLevelData(const std::filesystem::path& fileName) {
 	return Detail::GetFramework().SetLevelData(fileName);
 }

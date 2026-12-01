@@ -4,28 +4,28 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 
-#include <LGF/Graphics/Graphics2D.h>
 #include <LGF/Level.h>
 #include <LGF/Runtime.h>
 #include <LGF/System.h>
-#include <LGF/UI/UILayout2D.h>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
 #include <nlohmann/json.hpp>
 
+#include "BuildPlay.h"
 #include "EditorWidgets.h"
 #include "LevelPreview.h"
+#include "UILayoutEditor.h"
 #include "WorldEditor.h"
 
-#include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <exception>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,50 +41,42 @@ namespace {
 
 	struct LaunchOptions {
 		std::filesystem::path dataDirectory;
+		std::filesystem::path playProject;
+		std::filesystem::path playExecutable;
 		std::string message;
 	};
 
 	LaunchOptions g_launchOptions;
-	constexpr const char* kElementTypes[]{ "Canvas", "Panel", "Label", "Image", "Button" };
 	enum class DocumentKind { Home, UILayout, Level, World };
 
 	LaunchOptions ParseLaunchOptions(int argumentCount, wchar_t* const* arguments) {
 		if (!arguments) {
 			return { .message = "Could not read the startup arguments. Use Open... to select a UI layout." };
 		}
-		if (argumentCount <= 1) {
-			return {};
+		LaunchOptions options;
+		for (int index = 1; index < argumentCount; index += 2) {
+			const std::wstring_view option(arguments[index]);
+			auto* destination = option == L"--level-data-directory" ? &options.dataDirectory :
+				(option == L"--play-project" ? &options.playProject :
+					(option == L"--play-executable" ? &options.playExecutable : nullptr));
+			if (!destination || !destination->empty() || index + 1 >= argumentCount || arguments[index + 1][0] == L'\0') {
+				return { .message = "Invalid startup option: " + GetPathText(arguments[index]) };
+			}
+			std::error_code error;
+			*destination = std::filesystem::absolute(arguments[index + 1], error).lexically_normal();
+			if (error) {
+				return { .message = "Invalid startup path: " + GetPathText(arguments[index + 1]) };
+			}
 		}
-		const std::wstring_view option(arguments[1]);
-		if (option != L"--level-data-directory") {
-			return { .message = "Unknown startup option: \"" + GetPathText(arguments[1]) +
-				"\". Expected --level-data-directory \"<folder>\". You can still use Open... to select a UI layout." };
-		}
-		if (argumentCount < 3 || arguments[2][0] == L'\0') {
-			return { .message = "--level-data-directory requires a folder. Use Open... to select a UI layout." };
-		}
-		if (argumentCount > 3) {
-			return { .message = "--level-data-directory expects one folder. Enclose paths with spaces in quotes." };
-		}
-
 		std::error_code error;
-		auto directory = std::filesystem::absolute(arguments[2], error).lexically_normal();
-		if (error || !std::filesystem::is_directory(directory, error)) {
-			return { .message = "Level data directory is unavailable: \"" + GetPathText(arguments[2]) +
-				"\". Use Open... to select a UI layout." };
-		}
-		if (directory != directory.root_path() && !directory.has_filename()) {
+		auto& directory = options.dataDirectory;
+		if (!directory.empty() && !std::filesystem::is_directory(directory, error)) {
+			options.message = "Level data directory is unavailable: " + GetPathText(directory);
+			directory.clear();
+		} else if (directory != directory.root_path() && !directory.has_filename()) {
 			directory = directory.parent_path();
 		}
-		return { .dataDirectory = std::move(directory) };
-	}
-
-	std::filesystem::path PathFromText(std::string_view text) {
-		return std::filesystem::path(std::u8string(text.begin(), text.end()));
-	}
-
-	bool CanHaveChildren(UIElementType type) {
-		return type == UIElementType::Canvas || type == UIElementType::Panel;
+		return options;
 	}
 
 	nlohmann::json ReadDocumentJson(const std::filesystem::path& path) {
@@ -129,7 +121,9 @@ namespace {
 	class LevelEditorApp {
 	public:
 		explicit LevelEditorApp(const LaunchOptions& launchOptions) :
-			dataDirectory_(launchOptions.dataDirectory) {
+			dataDirectory_(launchOptions.dataDirectory),
+			playProject_(launchOptions.playProject),
+			playExecutable_(launchOptions.playExecutable) {
 
 			LoadFont();
 			if (!launchOptions.message.empty()) {
@@ -138,6 +132,11 @@ namespace {
 		}
 
 		void Draw() {
+			buildPlay_.Update();
+			bool play = false;
+			const auto drawPreviewToolbar = [&] {
+				play = DrawPlayControls();
+			};
 			ImGuizmo::BeginFrame();
 			const ImGuiViewport* viewport = ImGui::GetMainViewport();
 			ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -151,50 +150,34 @@ namespace {
 				if (document_ == DocumentKind::Home) {
 					DrawHome();
 				} else if (document_ == DocumentKind::Level) {
-					DrawLevel();
+					DrawLevel(drawPreviewToolbar);
 				} else if (document_ == DocumentKind::World) {
 					isDirty_ |= worldEditor_.Draw(filePath_.parent_path(), [this](bool model) -> std::optional<std::filesystem::path> {
 						const auto path = PickFile(false, model ? FileKind::Model : FileKind::Texture);
 						return path ? std::optional{ RebaseReference(*path, filePath_.parent_path()) } : std::nullopt;
-					});
-				} else if (ImGui::BeginTable("UI layout", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
-					ImGui::TableSetupColumn("Hierarchy", ImGuiTableColumnFlags_WidthFixed, 305.0f);
-					ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
-					ImGui::TableNextColumn();
-					if (ImGui::BeginChild("Hierarchy")) {
-						DrawInspector();
-					}
-					ImGui::EndChild();
-					ImGui::TableNextColumn();
-					constexpr ImGuiWindowFlags previewFlags = ImGuiWindowFlags_NoBackground |
-						ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-					if (ImGui::BeginChild("Preview", {}, ImGuiChildFlags_None, previewFlags)) {
-						DrawPreview();
-					}
-					ImGui::EndChild();
-					ImGui::EndTable();
+					}, drawPreviewToolbar);
+				} else {
+					isDirty_ |= uiEditor_.Draw(font_, filePath_.parent_path(), [this] {
+						return PickFile(false, FileKind::Texture);
+					}, drawPreviewToolbar);
 				}
 			}
 			ImGui::End();
+			// 再生用レベルは、編集操作がすべて反映された状態から作る。
+			if (play) {
+				PlayCurrentDocument();
+			}
 		}
 
 	private:
 		enum class DocumentAction { Home, NewUI, NewLevel, NewWorld, Open };
 		enum class FileKind { Document, Model, Texture };
 
-		void MarkChanged() {
-			isDirty_ = true;
-			rebuildPreview_ = true;
-		}
-
 		void NewLayout() {
 			document_ = DocumentKind::UILayout;
-			layout_ = {};
-			layout_.elements.push_back({ .id = "Canvas" });
+			uiEditor_.NewLayout();
 			filePath_.clear();
-			selectedIndex_ = 0u;
 			isDirty_ = false;
-			rebuildPreview_ = true;
 			status_.clear();
 		}
 
@@ -317,9 +300,7 @@ namespace {
 					throw std::runtime_error("Choose a JSON file for the selected mode.");
 				}
 				if (kind == DocumentKind::UILayout) {
-					layout_ = LoadUILayout2D(path);
-					selectedIndex_.reset();
-					rebuildPreview_ = true;
+					uiEditor_.Open(LoadUILayout2D(path));
 				} else if (kind == DocumentKind::Level) {
 					const auto result = LoadLevelData(path, level_);
 					if (!result) {
@@ -339,7 +320,7 @@ namespace {
 			}
 		}
 
-		void Save(const std::filesystem::path& path) {
+		bool Save(const std::filesystem::path& path) {
 			try {
 				if (document_ == DocumentKind::Level) {
 					const LevelData savedLevel{
@@ -349,44 +330,55 @@ namespace {
 					const auto result = SaveLevelData(path, savedLevel);
 					if (!result) {
 						status_ = result.message;
-						return;
+						return false;
 					}
 					level_ = savedLevel;
 					rebuildLevelPreview_ = true;
 				} else if (document_ == DocumentKind::UILayout) {
-					UILayout2D savedLayout = layout_;
-					if (filePath_.parent_path() != path.parent_path()) {
-						for (auto& element : savedLayout.elements) {
-							if (!element.texturePath.empty()) {
-								element.texturePath = GetPathText(RebaseReference(PathFromText(element.texturePath), path.parent_path()));
-							}
-						}
-					}
+					UILayout2D savedLayout = CopyUILayout(path.parent_path());
 					SaveUILayout2D(path, savedLayout);
-					layout_ = std::move(savedLayout);
-					rebuildPreview_ = true;
+					uiEditor_.SetSavedLayout(std::move(savedLayout));
 				} else {
-					WorldLayout savedLayout = worldEditor_.GetLayout();
-					if (filePath_.parent_path() != path.parent_path()) {
-						for (auto& object : savedLayout.objects) {
-							for (auto& component : object.components) {
-								if (auto* model = std::get_if<ModelRendererDesc>(&component)) {
-									model->modelPath = RebaseReference(model->modelPath, path.parent_path());
-								} else if (auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
-									sprite->texturePath = RebaseReference(sprite->texturePath, path.parent_path());
-								}
-							}
-						}
-					}
+					WorldLayout savedLayout = CopyWorldLayout(path.parent_path());
 					SaveWorldLayout(path, savedLayout);
 					worldEditor_.GetLayout() = std::move(savedLayout);
 				}
 				filePath_ = path;
 				isDirty_ = false;
 				status_ = "Saved.";
+				return true;
 			} catch (const std::exception& error) {
 				status_ = error.what();
+				return false;
 			}
+		}
+
+		UILayout2D CopyUILayout(const std::filesystem::path& directory) const {
+			UILayout2D layout = uiEditor_.GetLayout();
+			if (filePath_.parent_path() != directory) {
+				for (auto& element : layout.elements) {
+					if (!element.texturePath.empty()) {
+						element.texturePath = GetPathText(RebaseReference(PathFromText(element.texturePath), directory));
+					}
+				}
+			}
+			return layout;
+		}
+
+		WorldLayout CopyWorldLayout(const std::filesystem::path& directory) {
+			WorldLayout layout = worldEditor_.GetLayout();
+			if (filePath_.parent_path() != directory) {
+				for (auto& object : layout.objects) {
+					for (auto& component : object.components) {
+						if (auto* model = std::get_if<ModelRendererDesc>(&component)) {
+							model->modelPath = RebaseReference(model->modelPath, directory);
+						} else if (auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
+							sprite->texturePath = RebaseReference(sprite->texturePath, directory);
+						}
+					}
+				}
+			}
+			return layout;
 		}
 
 		std::filesystem::path ResolveReference(const std::filesystem::path& reference) const {
@@ -437,7 +429,84 @@ namespace {
 			return openReference ? std::optional{ ResolveReference(reference) } : std::nullopt;
 		}
 
-		void DrawLevel() {
+		bool DrawPlayControls() {
+			const bool hasProject = !playProject_.empty();
+			const bool configured = hasProject && !playExecutable_.empty();
+			const bool busy = buildPlay_.IsBuilding() || buildPlay_.IsPlaying();
+			ImGui::BeginDisabled(!hasProject || busy);
+			const bool build = ImGui::Button("Build");
+			ImGui::EndDisabled();
+			if (!hasProject && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+				ImGui::SetTooltip("Start the project Level Editor from Visual Studio or set --play-project and --play-executable.");
+			}
+			if (build) {
+				buildPlay_.StartBuild(playProject_);
+			}
+
+			ImGui::SameLine();
+			const bool buildFailed = buildPlay_.HasBuildFailed();
+			ImGui::BeginDisabled(!configured || busy || build || buildFailed);
+			const bool play = ImGui::Button("Play");
+			ImGui::EndDisabled();
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+				if (!configured) {
+					ImGui::SetTooltip("Start the project Level Editor from Visual Studio or set --play-project and --play-executable.");
+				} else if (buildFailed) {
+					ImGui::SetTooltip("Build successfully before playing.");
+				}
+			}
+			if (buildPlay_.IsPlaying()) {
+				ImGui::SameLine();
+				if (ImGui::Button("Stop")) {
+					buildPlay_.Stop();
+				}
+			}
+			if (!buildPlay_.GetStatus().empty()) {
+				ImGui::SameLine();
+				ImGui::TextUnformatted(buildPlay_.GetStatus().c_str());
+			}
+			if (!buildPlay_.GetOutput().empty() && ImGui::CollapsingHeader("Build Output")) {
+				if (ImGui::BeginChild("Build log", { 0.0f, 120.0f }, ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
+					ImGui::TextUnformatted(buildPlay_.GetOutput().c_str());
+				}
+				ImGui::EndChild();
+			}
+			ImGui::Separator();
+			return play;
+		}
+
+		void PlayCurrentDocument() {
+			if (document_ == DocumentKind::Level) {
+				const auto path = filePath_.empty() ? PickFile(true) : std::optional{ filePath_ };
+				if (path && Save(*path)) {
+					buildPlay_.Play(playExecutable_, playProject_.parent_path(), *path);
+				}
+				return;
+			}
+
+			buildPlay_.PlayPreview(playExecutable_, playProject_.parent_path(), [this](const std::filesystem::path& path) {
+				SavePlayPreview(path);
+			});
+		}
+
+		void SavePlayPreview(const std::filesystem::path& path) {
+			// UI / World単体の再生用に、編集中の内容を参照する一時レベルを作る。
+			const auto directory = path.parent_path();
+			LevelData level;
+			if (document_ == DocumentKind::World) {
+				level.worldLayoutPath = "World.json";
+				SaveWorldLayout(directory / level.worldLayoutPath, CopyWorldLayout(directory));
+			} else {
+				level.uiLayoutPath = "UI.json";
+				SaveUILayout2D(directory / level.uiLayoutPath, CopyUILayout(directory));
+			}
+			const auto result = SaveLevelData(path, level);
+			if (!result) {
+				throw std::runtime_error(result.message);
+			}
+		}
+
+		void DrawLevel(const std::function<void()>& drawPreviewToolbar) {
 			std::optional<std::filesystem::path> openReference;
 			if (ImGui::BeginTable("Level preview", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
 				ImGui::TableSetupColumn("References", ImGuiTableColumnFlags_WidthFixed, 305.0f);
@@ -459,6 +528,7 @@ namespace {
 				constexpr ImGuiWindowFlags previewFlags = ImGuiWindowFlags_NoBackground |
 					ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 				if (ImGui::BeginChild("Combined preview", {}, ImGuiChildFlags_None, previewFlags)) {
+					drawPreviewToolbar();
 					if (rebuildLevelPreview_) {
 						levelPreview_.Load(
 							{
@@ -525,10 +595,6 @@ namespace {
 					status_ = error.what();
 				}
 			}
-		}
-
-		std::filesystem::path ResolveTexturePath(std::string_view reference) const {
-			return ResolveReference(PathFromText(reference));
 		}
 
 		void PerformDocumentAction(DocumentAction action, const std::filesystem::path& reference) {
@@ -627,297 +693,22 @@ namespace {
 			}
 		}
 
-		const UILayoutElement2D* FindElement(std::string_view id) const {
-			const auto iterator = std::ranges::find(layout_.elements, id, &UILayoutElement2D::id);
-			return iterator == layout_.elements.end() ? nullptr : &*iterator;
-		}
-
-		bool HasAncestor(const UILayoutElement2D& element, std::string_view id) const {
-			for (auto* parent = FindElement(element.parentId); parent; parent = FindElement(parent->parentId)) {
-				if (parent->id == id) {
-					return true;
-				}
-			}
-			return false;
-		}
-
-		void AddElement(UIElementType type) {
-			const std::string prefix = kElementTypes[static_cast<std::size_t>(type)];
-			UILayoutElement2D element{ .id = prefix, .type = type };
-			for (std::size_t suffix = 2u; FindElement(element.id); ++suffix) {
-				element.id = prefix + std::to_string(suffix);
-			}
-			if (type != UIElementType::Canvas) {
-				const auto firstCanvas = std::ranges::find(layout_.elements, UIElementType::Canvas, &UILayoutElement2D::type);
-				if (firstCanvas == layout_.elements.end()) {
-					AddElement(UIElementType::Canvas);
-				}
-				const auto& selected = layout_.elements[selectedIndex_.value_or(0u)];
-				element.parentId = CanHaveChildren(selected.type) ? selected.id : selected.parentId;
-				element.transform.position = { 16.0f, 16.0f };
-				element.transform.size = { 144.0f, 52.0f };
-				if (type == UIElementType::Panel) {
-					element.transform.size = { 280.0f, 170.0f };
-					element.color = UIPanelDesc{}.color;
-				} else if (type == UIElementType::Button) {
-					element.text = "Button";
-					element.color = UIButtonStyle{}.normalColor;
-				} else if (type == UIElementType::Label) {
-					element.text = "Label";
-				}
-			}
-			layout_.elements.push_back(std::move(element));
-			selectedIndex_ = layout_.elements.size() - 1u;
-			MarkChanged();
-		}
-
-		void DrawHierarchy(std::string_view parentId) {
-			for (std::size_t index = 0u; index < layout_.elements.size(); ++index) {
-				const auto& element = layout_.elements[index];
-				if (element.parentId != parentId) {
-					continue;
-				}
-				const bool hasChildren = std::ranges::find(layout_.elements, element.id, &UILayoutElement2D::parentId) != layout_.elements.end();
-				ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_DefaultOpen;
-				flags |= hasChildren ? 0 : ImGuiTreeNodeFlags_Leaf;
-				flags |= selectedIndex_ == index ? ImGuiTreeNodeFlags_Selected : 0;
-				const bool open = ImGui::TreeNodeEx(&element, flags, "%s [%s]", element.id.c_str(), kElementTypes[static_cast<std::size_t>(element.type)]);
-				if (ImGui::IsItemClicked()) {
-					selectedIndex_ = index;
-				}
-				if (open) {
-					if (hasChildren) {
-						DrawHierarchy(element.id);
-					}
-					ImGui::TreePop();
-				}
-			}
-		}
-
-		void DrawInspector() {
-			if (EditVector2("Layout size", layout_.size, 1.0f, 1.0f, 8192.0f)) {
-				MarkChanged();
-			}
-			ImGui::SeparatorText("Hierarchy");
-			if (ImGui::Button("Add...")) {
-				ImGui::OpenPopup("Add element");
-			}
-			if (ImGui::BeginPopup("Add element")) {
-				for (std::size_t index = 0u; index < std::size(kElementTypes); ++index) {
-					if (ImGui::MenuItem(kElementTypes[index])) {
-						AddElement(static_cast<UIElementType>(index));
-					}
-				}
-				ImGui::EndPopup();
-			}
-			DrawHierarchy({});
-			if (!selectedIndex_) {
-				return;
-			}
-
-			ImGui::SeparatorText("Properties");
-			auto& element = layout_.elements[*selectedIndex_];
-			std::string id = element.id;
-			if (EditText("Id", id) && !id.empty() && !FindElement(id)) {
-				for (auto& child : layout_.elements) {
-					if (child.parentId == element.id) {
-						child.parentId = id;
-					}
-				}
-				element.id = std::move(id);
-				MarkChanged();
-			}
-			if (element.type != UIElementType::Canvas && ImGui::BeginCombo("Parent", element.parentId.c_str())) {
-				for (const auto& parent : layout_.elements) {
-					if (&parent != &element && CanHaveChildren(parent.type) && !HasAncestor(parent, element.id) &&
-						ImGui::Selectable(parent.id.c_str(), element.parentId == parent.id)) {
-						element.parentId = parent.id;
-						MarkChanged();
-					}
-				}
-				ImGui::EndCombo();
-			}
-
-			bool changed = ImGui::Checkbox("Visible", &element.isVisible);
-			changed |= ImGui::Checkbox("Enabled", &element.isEnabled);
-			changed |= EditVector2("Position", element.transform.position);
-			changed |= EditVector2("Size", element.transform.size, 1.0f, 0.0f, 8192.0f);
-			changed |= EditVector2("Anchor", element.transform.anchor, 0.01f, 0.0f, 1.0f);
-			changed |= EditVector2("Pivot", element.transform.pivot, 0.01f, 0.0f, 1.0f);
-			if (element.type == UIElementType::Label || element.type == UIElementType::Button) {
-				changed |= EditText("Text", element.text);
-			}
-			if (element.type == UIElementType::Image) {
-				changed |= EditText("Texture", element.texturePath);
-				if (ImGui::Button("Browse texture...")) {
-					if (const auto path = PickFile(false, FileKind::Texture)) {
-						const auto relative = path->lexically_relative(filePath_.parent_path());
-						element.texturePath = GetPathText(relative.empty() ? *path : relative);
-						changed = true;
-					}
-				}
-			}
-			if (element.type != UIElementType::Canvas) {
-				float color[]{ element.color.x, element.color.y, element.color.z, element.color.w };
-				if (ImGui::ColorEdit4("Color", color)) {
-					element.color = { color[0], color[1], color[2], color[3] };
-					changed = true;
-				}
-			}
-			if (changed) {
-				MarkChanged();
-			}
-			if (ImGui::Button("Remove subtree")) {
-				const std::string removedId = element.id;
-				std::vector<std::string> removedIds{ removedId };
-				for (const auto& candidate : layout_.elements) {
-					if (HasAncestor(candidate, removedId)) {
-						removedIds.push_back(candidate.id);
-					}
-				}
-				std::erase_if(layout_.elements, [&](const auto& candidate) {
-					return std::ranges::find(removedIds, candidate.id) != removedIds.end();
-				});
-				selectedIndex_.reset();
-				MarkChanged();
-			}
-		}
-
-		void RebuildPreview() {
-			rebuildPreview_ = false;
-			previewError_.clear();
-			try {
-				preview_ = CreateUIWorld2D(layout_, font_, [&](std::string_view reference) {
-					try {
-						return Texture(ResolveTexturePath(reference), TextureLoadDesc::Color());
-					} catch (const std::exception& error) {
-						previewError_ = std::string(reference) + ": " + error.what();
-						return Texture{};
-					}
-				});
-				previewValid_ = true;
-			} catch (const std::exception& error) {
-				previewValid_ = false;
-				previewError_ = error.what();
-			}
-		}
-
-		void DrawPreview() {
-			if (rebuildPreview_) {
-				RebuildPreview();
-			}
-			ImGui::Checkbox("Test buttons", &testButtons_);
-			if (!previewError_.empty()) {
-				ImGui::TextWrapped("%s", previewError_.c_str());
-			}
-			if (!previewValid_) {
-				return;
-			}
-
-			const ImVec2 available = ImGui::GetContentRegionAvail();
-			const float scale = std::min(available.x / layout_.size.x, available.y / layout_.size.y);
-			if (!std::isfinite(scale) || scale <= 0.0f) {
-				return;
-			}
-			const ImVec2 origin = ImGui::GetCursorScreenPos();
-			const ImVec2 size(layout_.size.x * scale, layout_.size.y * scale);
-			if (!Graphics2D::SetDrawingViewport({ { origin.x, origin.y }, { size.x, size.y } }, layout_.size)) {
-				return;
-			}
-			ImGui::Dummy(size);
-			const ImVec2 end(origin.x + size.x, origin.y + size.y);
-			const ImVec2 mouse = ImGui::GetMousePos();
-			const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(origin, end);
-			const UIWorldInput input{
-				.cursorPosition = { (mouse.x - origin.x) / scale, (mouse.y - origin.y) / scale },
-				.isCursorPressed = testButtons_ && ImGui::IsMouseDown(ImGuiMouseButton_Left),
-				.isCursorEnabled = testButtons_ && hovered,
-			};
-			preview_.world.Update(input, layout_.size);
-			ImDrawList* drawList = ImGui::GetWindowDrawList();
-			drawList->AddRect(origin, end, IM_COL32(85, 100, 120, 255));
-			if (!testButtons_ && selectedIndex_) {
-				const UIHandle handle = preview_.handles[*selectedIndex_];
-				if (auto rect = preview_.world.GetScreenRect(handle)) {
-					drawList->PushClipRect(origin, end, true);
-					auto& element = layout_.elements[*selectedIndex_];
-					const bool movable = element.type != UIElementType::Canvas ||
-						element.transform.size.x > 0.0f || element.transform.size.y > 0.0f;
-					if (movable && DrawGizmo(drawList, origin, size, *rect, element)) {
-						preview_.world.SetTransform(handle, element.transform);
-						preview_.world.Update(input, layout_.size);
-						rect = preview_.world.GetScreenRect(handle);
-						isDirty_ = true;
-					}
-					if (rect) {
-						DrawSelection(drawList, origin, scale, *rect);
-					}
-					drawList->PopClipRect();
-				}
-			}
-			Rect2D{ {}, layout_.size }.Draw(Vector4{ 0.025f, 0.035f, 0.055f, 1.0f });
-			preview_.world.Draw();
-		}
-
-		void DrawSelection(ImDrawList* drawList, const ImVec2& origin, float scale, const Rect2D& rect) const {
-			const ImVec2 minimum(origin.x + rect.leftTop.x * scale, origin.y + rect.leftTop.y * scale);
-			const ImVec2 maximum(minimum.x + rect.size.x * scale, minimum.y + rect.size.y * scale);
-			drawList->AddRect(minimum, maximum, IM_COL32(255, 196, 92, 255));
-		}
-
-		bool DrawGizmo(ImDrawList* drawList, const ImVec2& origin, const ImVec2& size, const Rect2D& rect, UILayoutElement2D& element) {
-			// レイアウトの下向きYをギズモ座標の上向きYに変換する。
-			constexpr float view[] = {
-				1.0f, 0.0f, 0.0f, 0.0f,
-				0.0f, 1.0f, 0.0f, 0.0f,
-				0.0f, 0.0f, 1.0f, 0.0f,
-				0.0f, 0.0f, 1.0f, 1.0f,
-			};
-			const float projection[] = {
-				2.0f / layout_.size.x, 0.0f, 0.0f, 0.0f,
-				0.0f, 2.0f / layout_.size.y, 0.0f, 0.0f,
-				0.0f, 0.0f, 0.5f, 0.0f,
-				-1.0f, 1.0f, 0.0f, 1.0f,
-			};
-			const Vector2 center = rect.leftTop + rect.size * 0.5f;
-			float matrix[] = {
-				1.0f, 0.0f, 0.0f, 0.0f,
-				0.0f, 1.0f, 0.0f, 0.0f,
-				0.0f, 0.0f, 1.0f, 0.0f,
-				center.x, -center.y, 0.0f, 1.0f,
-			};
-			ImGuizmo::SetDrawlist(drawList);
-			ImGuizmo::SetRect(origin.x, origin.y, size.x, size.y);
-			ImGuizmo::SetOrthographic(true);
-			ImGuizmo::SetAxisMask(false, false, true);
-			ImGuizmo::PushID(element.id.c_str());
-			const bool moved = ImGuizmo::Manipulate(view, projection, ImGuizmo::TRANSLATE, ImGuizmo::WORLD, matrix);
-			if (moved) {
-				element.transform.position += Vector2{ matrix[12] - center.x, -matrix[13] - center.y };
-			}
-			ImGuizmo::PopID();
-			return moved;
-		}
-
 		DocumentKind document_ = DocumentKind::Home;
 		LevelData level_;
 		LevelPreview levelPreview_;
 		WorldEditor worldEditor_;
-		UILayout2D layout_;
-		UILayoutInstance2D preview_;
+		UILayoutEditor uiEditor_;
 		Font2D font_;
 		std::filesystem::path dataDirectory_;
+		std::filesystem::path playProject_;
+		std::filesystem::path playExecutable_;
 		std::filesystem::path filePath_;
-		std::optional<std::size_t> selectedIndex_;
+		BuildPlay buildPlay_;
 		std::string status_;
-		std::string previewError_;
 		DocumentAction pendingAction_ = DocumentAction::NewUI;
 		std::filesystem::path pendingReference_;
 		bool isDirty_{};
 		bool rebuildLevelPreview_ = true;
-		bool rebuildPreview_ = true;
-		bool previewValid_{};
-		bool testButtons_{};
 	};
 
 }

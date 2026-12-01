@@ -9,11 +9,15 @@
 
 namespace LGF::Detail {
 
+	std::filesystem::path ResolveLevelPath(const std::filesystem::path& fileName);
+	Font2D LoadLevelFont();
+
 	struct LevelRuntime {
 		LevelData data;
 		GameObjectWorld objects;
 		std::optional<UILayoutInstance2D> ui;
 		std::unordered_map<std::string, UIHandle> uiHandles;
+		bool isDrawnThisFrame{};
 	};
 
 }

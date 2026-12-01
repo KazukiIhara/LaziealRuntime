@@ -51,13 +51,19 @@ namespace LGF {
 				std::is_constructible_v<SceneType, const InitData&>,
 				"SceneType must be constructible from const InitData&");
 
+			return RegisterFactory(state, [](const InitData& initData) {
+				return std::make_unique<SceneType>(initData);
+			});
+		}
+
+		SceneManager& RegisterFactory(const State& state, std::function<std::unique_ptr<Scene>(const InitData&)> factory) {
 			const InitData initData{
 				.state = state,
 				.data = data_,
 				.manager = this,
 			};
-			factories_.insert_or_assign(state, [initData] {
-				return std::make_unique<SceneType>(initData);
+			factories_.insert_or_assign(state, [initData, factory = std::move(factory)] {
+				return factory(initData);
 			});
 			if (!firstState_) {
 				firstState_ = state;

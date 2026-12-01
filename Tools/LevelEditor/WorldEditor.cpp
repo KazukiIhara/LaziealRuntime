@@ -170,6 +170,13 @@ namespace {
 
 void WorldEditor::Open(WorldLayout layout) {
 	layout_ = std::move(layout);
+	// 一覧を持たない既存のWorldでも、割り当て済みのIDを再利用できるようにする。
+	for (const auto& object : layout_.objects) {
+		if (const auto* script = FindComponent<NativeScriptDesc>(object);
+			script && std::ranges::find(layout_.scriptIds, script->scriptId) == layout_.scriptIds.end()) {
+			layout_.scriptIds.push_back(script->scriptId);
+		}
+	}
 	selected_.reset();
 	show3D_ = layout_.objects.empty() || std::ranges::any_of(layout_.objects, [](const auto& object) {
 		return FindComponent<Transform3D>(object) != nullptr;
@@ -188,7 +195,7 @@ WorldLayout& WorldEditor::GetLayout() {
 	return layout_;
 }
 
-bool WorldEditor::Draw(const std::filesystem::path& directory, const AssetPicker& pickAsset) {
+bool WorldEditor::Draw(const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {
 	bool changed = false;
 	if (ImGui::BeginTable("World layout", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
 		ImGui::TableSetupColumn("Objects", ImGuiTableColumnFlags_WidthFixed, 220.0f);
@@ -196,13 +203,15 @@ bool WorldEditor::Draw(const std::filesystem::path& directory, const AssetPicker
 		ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, 290.0f);
 		ImGui::TableNextColumn();
 		if (ImGui::BeginChild("World objects")) {
-			changed = DrawObjectList();
+			changed = DrawScriptIds();
+			changed |= DrawObjectList();
 		}
 		ImGui::EndChild();
 		ImGui::TableNextColumn();
 		constexpr ImGuiWindowFlags previewFlags = ImGuiWindowFlags_NoBackground |
 			ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 		if (ImGui::BeginChild("World preview", {}, ImGuiChildFlags_None, previewFlags)) {
+			drawPreviewToolbar();
 			changed |= DrawPreview(directory);
 		}
 		ImGui::EndChild();
@@ -271,6 +280,59 @@ bool WorldEditor::DrawObjectList() {
 		ImGui::PopID();
 	}
 	return preset.has_value();
+}
+
+bool WorldEditor::DrawScriptIds() {
+	if (!ImGui::CollapsingHeader("Script IDs", ImGuiTreeNodeFlags_DefaultOpen)) {
+		return false;
+	}
+
+	bool changed = false;
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const float removeWidth = ImGui::CalcTextSize("Remove").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+	for (std::size_t index = 0u; index < layout_.scriptIds.size(); ++index) {
+		ImGui::PushID(static_cast<int>(index));
+		auto& id = layout_.scriptIds[index];
+		std::string edited = id;
+		ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - removeWidth));
+		if (EditText("##ScriptId", edited) && !edited.empty() &&
+			std::ranges::find(layout_.scriptIds, edited) == layout_.scriptIds.end()) {
+			for (auto& object : layout_.objects) {
+				if (auto* script = FindComponent<NativeScriptDesc>(object); script && script->scriptId == id) {
+					script->scriptId = edited;
+				}
+			}
+			id = std::move(edited);
+			changed = true;
+		}
+		const bool isUsed = std::ranges::any_of(layout_.objects, [&](const auto& object) {
+			const auto* script = FindComponent<NativeScriptDesc>(object);
+			return script && script->scriptId == id;
+		});
+		ImGui::SameLine();
+		ImGui::BeginDisabled(isUsed);
+		const bool remove = ImGui::SmallButton("Remove");
+		ImGui::EndDisabled();
+		if (isUsed && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+			ImGui::SetTooltip("This Script ID is assigned to a GameObject.");
+		}
+		ImGui::PopID();
+		if (remove) {
+			layout_.scriptIds.erase(layout_.scriptIds.begin() + static_cast<std::ptrdiff_t>(index));
+			changed = true;
+			break;
+		}
+	}
+	if (ImGui::Button("Add Script ID")) {
+		const std::string prefix = "NewScript";
+		std::string id = prefix;
+		for (std::size_t suffix = 2u; std::ranges::find(layout_.scriptIds, id) != layout_.scriptIds.end(); ++suffix) {
+			id = prefix + std::to_string(suffix);
+		}
+		layout_.scriptIds.push_back(std::move(id));
+		changed = true;
+	}
+	return changed;
 }
 
 bool WorldEditor::IsColliderWorldUsed(std::string_view id, const GameObjectDesc* ignored) const {
@@ -442,6 +504,23 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 		}
 		ImGui::TreePop();
 	}
+	if (auto* script = FindComponent<NativeScriptDesc>(object); script && ImGui::TreeNodeEx("NativeScript", componentFlags)) {
+		if (ImGui::BeginCombo("Script ID", script->scriptId.c_str())) {
+			for (const auto& candidate : layout_.scriptIds) {
+				const bool selected = candidate == script->scriptId;
+				if (ImGui::Selectable(candidate.c_str(), selected) && !selected) {
+					script->scriptId = candidate;
+					changed = true;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		if (ImGui::Button("Remove NativeScript")) {
+			std::erase_if(object.components, [](const auto& component) { return std::holds_alternative<NativeScriptDesc>(component); });
+			changed = true;
+		}
+		ImGui::TreePop();
+	}
 	ImGui::PopItemWidth();
 	ImGui::Spacing();
 	if (DrawAddComponent(object, pickAsset)) {
@@ -530,12 +609,25 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 			added = true;
 		}
 	}
+	if (ImGui::BeginMenu("NativeScript", !layout_.scriptIds.empty() && !FindComponent<NativeScriptDesc>(object))) {
+		for (const auto& id : layout_.scriptIds) {
+			if (ImGui::MenuItem(id.c_str())) {
+				object.components.emplace_back(NativeScriptDesc{ .scriptId = id });
+				added = true;
+				break;
+			}
+		}
+		ImGui::EndMenu();
+	}
+	if (layout_.scriptIds.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+		ImGui::SetTooltip("Add an ID in Script IDs first.");
+	}
 	ImGui::EndPopup();
 	return added;
 }
 
 void WorldEditor::SyncObject(const GameObjectDesc& description) {
-	GameObject* object = preview_.Get(preview_.Find(description.id));
+	GameObject* object = preview_.Find(description.id);
 	if (!object) {
 		return;
 	}
@@ -565,7 +657,7 @@ void WorldEditor::RebuildPreview(const std::filesystem::path& directory) {
 	rebuildPreview_ = false;
 	previewError_.clear();
 	try {
-		preview_ = CreateGameObjectWorld(layout_, directory);
+		preview_ = CreateGameObjectWorld(layout_, directory, WorldLayoutMode::Preview);
 	} catch (const std::exception& error) {
 		preview_ = {};
 		previewError_ = error.what();
