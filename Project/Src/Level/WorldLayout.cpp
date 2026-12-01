@@ -141,6 +141,22 @@ namespace {
 					collider["Radius"] = value.radius;
 				}
 				return collider;
+			} else if constexpr (std::is_same_v<T, Collider2D>) {
+				const bool isBox = value.shape == Collider2D::Shape::Box;
+				Json collider{
+					{ "Type", "Collider2D" },
+					{ "Shape", isBox ? "Box" : "Circle" },
+					{ "CenterOffset", { value.centerOffset.x, value.centerOffset.y } },
+					{ "World", value.worldId },
+					{ "Tag", value.tag },
+					{ "TargetTags", value.targetTags },
+				};
+				if (isBox) {
+					collider["Size"] = { value.size.x, value.size.y };
+				} else {
+					collider["Radius"] = value.radius;
+				}
+				return collider;
 			} else {
 				return {
 					{ "Type", "SpriteRenderer" },
@@ -211,6 +227,26 @@ namespace {
 		return collider;
 	}
 
+	Collider2D ReadCollider2D(const Json& value) {
+		Collider2D collider;
+		const std::string shape = value.at("Shape").get<std::string>();
+		if (shape == "Box") {
+			collider.size = ReadVector2(value.at("Size"));
+		} else if (shape == "Circle") {
+			collider.shape = Collider2D::Shape::Circle;
+			collider.radius = ReadNumber(value.at("Radius"));
+		} else {
+			throw std::runtime_error("Unknown Collider2D shape: " + shape);
+		}
+		if (value.contains("CenterOffset")) {
+			collider.centerOffset = ReadVector2(value.at("CenterOffset"));
+		}
+		collider.worldId = value.value("World", std::string{});
+		collider.tag = value.value("Tag", collider.tag);
+		collider.targetTags = value.value("TargetTags", collider.targetTags);
+		return collider;
+	}
+
 	GameObjectComponentDesc ReadComponent(const Json& value) {
 		const std::string type = value.at("Type").get<std::string>();
 		if (type == "Transform3D") {
@@ -253,6 +289,9 @@ namespace {
 		}
 		if (type == "Collider3D") {
 			return ReadCollider3D(value);
+		}
+		if (type == "Collider2D") {
+			return ReadCollider2D(value);
 		}
 		if (type == "Transform2D") {
 			Transform2D transform{};
@@ -321,6 +360,19 @@ namespace {
 		}
 	}
 
+	void ValidateColliderWorld(const std::map<std::string_view, const ColliderWorldDesc*>& worlds,
+		const std::string& objectId, const char* componentName, const auto& collider) {
+		const auto target = worlds.find(collider.worldId);
+		if (target == worlds.end()) {
+			throw std::runtime_error(std::string(componentName) + " requires a GameObject with ColliderWorld: " + objectId);
+		}
+		const auto& targetWorld = *target->second;
+		if (!targetWorld.HasTag(collider.tag) ||
+			std::ranges::any_of(collider.targetTags, [&](const auto& tag) { return !targetWorld.HasTag(tag); })) {
+			throw std::runtime_error(std::string(componentName) + " tags must be registered in ColliderWorld " + collider.worldId + ": " + objectId);
+		}
+	}
+
 	void ValidateWorldLayout(const WorldLayout& layout) {
 		std::unordered_set<std::string_view> ids;
 		std::map<std::string_view, const ColliderWorldDesc*> worlds;
@@ -342,6 +394,7 @@ namespace {
 			bool hasPrimitiveRenderer3D = false;
 			bool hasPointLight = false;
 			bool hasCollider3D = false;
+			bool hasCollider2D = false;
 			bool hasSpriteRenderer = false;
 			for (const GameObjectComponentDesc& component : object.components) {
 				if (component.valueless_by_exception()) {
@@ -385,15 +438,16 @@ namespace {
 					if (!validSize) {
 						throw std::runtime_error("Collider3D dimensions must be positive and finite: " + object.id);
 					}
-					const auto target = worlds.find(collider->worldId);
-					if (target == worlds.end()) {
-						throw std::runtime_error("Collider3D requires a GameObject with ColliderWorld: " + object.id);
+					ValidateColliderWorld(worlds, object.id, "Collider3D", *collider);
+				} else if (const auto* collider2D = std::get_if<Collider2D>(&component)) {
+					hasCollider2D = true;
+					const bool validSize = collider2D->shape == Collider2D::Shape::Box
+						? IsPositive(collider2D->size.x) && IsPositive(collider2D->size.y)
+						: collider2D->shape == Collider2D::Shape::Circle && IsPositive(collider2D->radius);
+					if (!validSize) {
+						throw std::runtime_error("Collider2D dimensions must be positive and finite: " + object.id);
 					}
-					const auto& targetWorld = *target->second;
-					if (!targetWorld.HasTag(collider->tag) ||
-						std::ranges::any_of(collider->targetTags, [&](const auto& tag) { return !targetWorld.HasTag(tag); })) {
-						throw std::runtime_error("Collider3D tags must be registered in ColliderWorld " + collider->worldId + ": " + object.id);
-					}
+					ValidateColliderWorld(worlds, object.id, "Collider2D", *collider2D);
 				} else if (const auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
 					hasSpriteRenderer = true;
 					if (sprite->texturePath.empty()) {
@@ -421,6 +475,9 @@ namespace {
 			}
 			if (hasCollider3D && !hasTransform3D) {
 				throw std::runtime_error("Collider3D requires Transform3D: " + object.id);
+			}
+			if (hasCollider2D && !hasTransform2D) {
+				throw std::runtime_error("Collider2D requires Transform2D: " + object.id);
 			}
 			if (hasSpriteRenderer && !hasTransform2D) {
 				throw std::runtime_error("SpriteRenderer requires Transform2D: " + object.id);
@@ -577,6 +634,8 @@ GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std:
 				object->SetComponent(ColliderWorldComponent{ colliderWorld->tags });
 			} else if (const auto* collider = std::get_if<Collider3D>(&component)) {
 				object->SetComponent(*collider);
+			} else if (const auto* collider2D = std::get_if<Collider2D>(&component)) {
+				object->SetComponent(*collider2D);
 			}
 		}
 	}

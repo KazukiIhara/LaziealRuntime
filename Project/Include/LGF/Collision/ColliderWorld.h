@@ -1,6 +1,6 @@
 #pragma once
 
-#include "LGF/Collision/Collision3D.h"
+#include "LGF/Collision/Collision2D.h"
 #include "LGF/ObjectHandle.h"
 
 #include <cstddef>
@@ -15,6 +15,7 @@
 namespace LGF::Collision {
 
 	using ColliderShape = std::variant<Sphere, AABB, OBB, Capsule, Plane>;
+	using ColliderShape2D = std::variant<Circle2D, Box2D>;
 	using CollisionTag = std::string;
 	using CollisionTagList = std::vector<CollisionTag>;
 
@@ -50,6 +51,15 @@ namespace LGF::Collision {
 		bool enabled{};
 	};
 
+	struct ColliderState2D {
+		ColliderHandle handle{};
+		CollisionTag tag;
+		CollisionTagList targetTags;
+		ObjectHandle objectHandle{};
+		ColliderShape2D shape{};
+		bool enabled{};
+	};
+
 	/// <summary>
 	/// 自分と衝突した相手の情報。
 	/// contact.normal は自分から collider へ向かう向きになる。
@@ -59,6 +69,8 @@ namespace LGF::Collision {
 		CollisionTag tag;
 		ObjectHandle objectHandle{};
 		Contact contact{};
+		/// <summary>2D形状の接触。接触点と法線のZは0。</summary>
+		bool is2D{};
 	};
 
 	/// <summary>直前の更新で発生したコライダー単位の衝突イベント</summary>
@@ -75,9 +87,11 @@ namespace LGF::Collision {
 		RaycastHit hit{};
 	};
 
-	/// <summary>コライダーの登録、衝突イベント、レイキャストを管理する</summary>
+	/// <summary>コライダーの登録、衝突イベント、レイキャストを管理する。2Dと3Dはそれぞれ同じ次元の形状と衝突する。</summary>
 	class ColliderWorld {
 	private:
+		using Shape = std::variant<ColliderShape, ColliderShape2D>;
+
 		struct CollisionPair {
 			uint32_t firstIndex{};
 			uint32_t secondIndex{};
@@ -95,7 +109,7 @@ namespace LGF::Collision {
 		};
 
 		struct Slot {
-			ColliderShape shape{};
+			Shape shape{};
 			ObjectHandle objectHandle{};
 			std::vector<uint32_t> targetTagIndices;
 			std::vector<ColliderCollision> previousCollisions;
@@ -139,6 +153,9 @@ namespace LGF::Collision {
 		ColliderHandle Add(
 			const Plane& plane,
 			const ColliderOptions& options = {});
+		ColliderHandle Add(
+			const ColliderShape2D& shape,
+			const ColliderOptions& options = {});
 
 		bool Remove(ColliderHandle handle);
 		/// <summary>登録済みのタグを残して、すべてのコライダーを削除する</summary>
@@ -153,6 +170,7 @@ namespace LGF::Collision {
 		bool SetShape(ColliderHandle handle, const OBB& box);
 		bool SetShape(ColliderHandle handle, const Capsule& capsule);
 		bool SetShape(ColliderHandle handle, const Plane& plane);
+		bool SetShape(ColliderHandle handle, const ColliderShape2D& shape);
 		bool SetTag(ColliderHandle handle, const CollisionTag& tag);
 		/// <summary>衝突イベントを受け取る相手のタグを設定する</summary>
 		bool SetTargetTags(
@@ -164,13 +182,14 @@ namespace LGF::Collision {
 		bool SetEnabled(ColliderHandle handle, bool enabled);
 
 		std::optional<ColliderState> GetCollider(ColliderHandle handle) const;
+		std::optional<ColliderState2D> GetCollider2D(ColliderHandle handle) const;
 		bool IsColliding(ColliderHandle handle) const;
 
 		void Step();
 		ColliderEvents GetEvents(ColliderHandle handle) const;
 
 		/// <summary>
-		/// 指定したタグのうち最も近いコライダーへレイキャストする。
+		/// 指定したタグのうち最も近い3Dコライダーへレイキャストする。
 		/// tags が空の場合は全タグを対象とする。
 		/// </summary>
 		std::optional<WorldRaycastHit> RaycastClosest(
@@ -180,22 +199,20 @@ namespace LGF::Collision {
 
 	private:
 
+		ColliderHandle AddCollider(const Shape& shape, const ColliderOptions& options);
+		bool SetColliderShape(ColliderHandle handle, const Shape& shape);
+		template <class State>
+		std::optional<State> GetColliderState(ColliderHandle handle) const;
 		Slot* FindSlot(ColliderHandle handle);
 		const Slot* FindSlot(ColliderHandle handle) const;
-		const ColliderCollision* FindCollision(
-			const std::vector<ColliderCollision>& collisions,
-			ColliderHandle collider) const;
+		const ColliderCollision* FindCollision(const std::vector<ColliderCollision>& collisions, ColliderHandle collider) const;
 		std::optional<uint32_t> FindTagIndex(const CollisionTag& tag) const;
-		bool ResolveTargetTagIndices(
-			const CollisionTagList& targetTags,
-			std::vector<uint32_t>& targetTagIndices) const;
+		bool ResolveTargetTagIndices(const CollisionTagList& targetTags, std::vector<uint32_t>& targetTagIndices) const;
 		void AddToTagGroup(uint32_t colliderIndex, uint32_t tagIndex);
 		void RemoveFromTagGroup(uint32_t colliderIndex);
 		void BuildCollisionPairs();
 		void BuildEvents(Slot& slot);
-		bool RaycastTagsContain(
-			const CollisionTagList& tags,
-			const CollisionTag& tag) const;
+		bool RaycastTagsContain(const CollisionTagList& tags, const CollisionTag& tag) const;
 
 	private:
 

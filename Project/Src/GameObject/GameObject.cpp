@@ -49,6 +49,16 @@ Collision::ColliderShape Collider3D::GetWorldShape(const Transform3D& transform)
 	return Collision::OBB{ .center = center, .halfExtents = size * scale * 0.5f, .rotation = transform.rotation };
 }
 
+Collision::ColliderShape2D Collider2D::GetWorldShape(const Transform2D& transform) const {
+	const Vector2 center = transform.translation +
+		Math::Transform(centerOffset * transform.scale, Math::MakeRotateMatrix(transform.rotation));
+	const Vector2 scale{ std::abs(transform.scale.x), std::abs(transform.scale.y) };
+	if (shape == Shape::Circle) {
+		return Collision::Circle2D{ .center = center, .radius = radius * std::max(scale.x, scale.y) };
+	}
+	return Collision::Box2D{ .center = center, .halfExtents = size * scale * 0.5f, .rotation = transform.rotation };
+}
+
 GameObject::GameObject(std::string id, std::string name, bool enabled) :
 	id_(std::move(id)),
 	name_(std::move(name)),
@@ -124,7 +134,8 @@ bool GameObjectWorld::Remove(ObjectHandle handle) {
 	freeSlots_.push_back(handle.index);
 	handles_.erase(object->GetId());
 	Slot& slot = slots_[handle.index];
-	RemoveCollider(slot);
+	RemoveCollider(slot.collider);
+	RemoveCollider(slot.collider2D);
 	slot.object.reset();
 	return true;
 }
@@ -164,13 +175,59 @@ const Collision::ColliderWorld* GameObjectWorld::GetColliderWorld(std::string_vi
 	return world ? world->world_.get() : nullptr;
 }
 
-void GameObjectWorld::RemoveCollider(Slot& slot) {
-	if (slot.collider) {
-		if (auto world = slot.collider->world.lock()) {
-			world->Remove(slot.collider->handle);
+void GameObjectWorld::RemoveCollider(std::optional<ColliderBinding>& binding) {
+	if (binding) {
+		if (auto world = binding->world.lock()) {
+			world->Remove(binding->handle);
 		}
-		slot.collider.reset();
+		binding.reset();
 	}
+}
+
+template <class Collider, class Transform>
+void GameObjectWorld::SyncCollider(std::optional<ColliderBinding>& binding, ObjectHandle handle,
+	const GameObject& object, const Collider* collider, const Transform* transform) {
+	const GameObject* owner = collider && transform ? Find(collider->worldId) : nullptr;
+	const auto* component = owner ? owner->GetComponent<ColliderWorldComponent>() : nullptr;
+	auto* world = component ? component->world_.get() : nullptr;
+	if (!world) {
+		RemoveCollider(binding);
+		return;
+	}
+	if (binding && binding->world.lock().get() != world) {
+		RemoveCollider(binding);
+	}
+	const bool enabled = object.IsEnabled() && owner->IsEnabled();
+	const auto shape = collider->GetWorldShape(*transform);
+	if (!binding) {
+		ColliderBinding next{ .world = component->world_, .tag = collider->tag, .targetTags = collider->targetTags };
+		next.handle = world->Add(shape, {
+			.tag = next.tag,
+			.targetTags = next.targetTags,
+			.objectHandle = handle,
+			.enabled = enabled,
+		});
+		if (next.handle.IsValid()) {
+			binding = std::move(next);
+		}
+		return;
+	}
+	bool valid = true;
+	if (binding->tag != collider->tag) {
+		valid = world->SetTag(binding->handle, collider->tag);
+		if (valid) {
+			binding->tag = collider->tag;
+		}
+	}
+	if (binding->targetTags != collider->targetTags) {
+		if (world->SetTargetTags(binding->handle, collider->targetTags)) {
+			binding->targetTags = collider->targetTags;
+		} else {
+			valid = false;
+		}
+	}
+	world->SetShape(binding->handle, shape);
+	world->SetEnabled(binding->handle, valid && enabled);
 }
 
 void GameObjectWorld::SyncColliders() {
@@ -180,54 +237,9 @@ void GameObjectWorld::SyncColliders() {
 			continue;
 		}
 		const GameObject& object = *slot.object;
-		const Transform3D* transform = object.GetComponent<Transform3D>();
-		const Collider3D* collider = object.GetComponent<Collider3D>();
-		if (!transform || !collider) {
-			RemoveCollider(slot);
-			continue;
-		}
-		const GameObject* owner = Find(collider->worldId);
-		const auto* component = owner ? owner->GetComponent<ColliderWorldComponent>() : nullptr;
-		auto* world = component ? component->world_.get() : nullptr;
-		if (!world) {
-			RemoveCollider(slot);
-			continue;
-		}
-		if (slot.collider && slot.collider->world.lock().get() != world) {
-			RemoveCollider(slot);
-		}
-		const bool enabled = object.IsEnabled() && owner->IsEnabled();
-		const Collision::ColliderShape shape = collider->GetWorldShape(*transform);
-		if (!slot.collider) {
-			ColliderBinding binding{ .world = component->world_, .tag = collider->tag, .targetTags = collider->targetTags };
-			binding.handle = world->Add(shape, {
-				.tag = binding.tag,
-				.targetTags = binding.targetTags,
-				.objectHandle = { static_cast<uint32_t>(index), slot.generation },
-				.enabled = enabled,
-			});
-			if (binding.handle.IsValid()) {
-				slot.collider = std::move(binding);
-			}
-			continue;
-		}
-		ColliderBinding& binding = *slot.collider;
-		bool valid = true;
-		if (binding.tag != collider->tag) {
-			valid = world->SetTag(binding.handle, collider->tag);
-			if (valid) {
-				binding.tag = collider->tag;
-			}
-		}
-		if (binding.targetTags != collider->targetTags) {
-			if (world->SetTargetTags(binding.handle, collider->targetTags)) {
-				binding.targetTags = collider->targetTags;
-			} else {
-				valid = false;
-			}
-		}
-		world->SetShape(binding.handle, shape);
-		world->SetEnabled(binding.handle, valid && enabled);
+		const ObjectHandle handle{ static_cast<uint32_t>(index), slot.generation };
+		SyncCollider(slot.collider, handle, object, object.GetComponent<Collider3D>(), object.GetComponent<Transform3D>());
+		SyncCollider(slot.collider2D, handle, object, object.GetComponent<Collider2D>(), object.GetComponent<Transform2D>());
 	}
 }
 
@@ -242,22 +254,34 @@ void GameObjectWorld::StepCollisions() {
 }
 
 Collision::ColliderHandle GameObjectWorld::GetColliderHandle(ObjectHandle handle) const {
-	if (Get(handle)) {
-		const auto& collider = slots_[handle.index].collider;
-		if (collider && !collider->world.expired()) {
-			return collider->handle;
-		}
+	return Get(handle) ? GetBoundColliderHandle(slots_[handle.index].collider) : Collision::ColliderHandle{};
+}
+
+Collision::ColliderEvents GameObjectWorld::GetCollisionEvents(ObjectHandle handle) const {
+	return Get(handle) ? GetBoundCollisionEvents(slots_[handle.index].collider) : Collision::ColliderEvents{};
+}
+
+Collision::ColliderHandle GameObjectWorld::GetColliderHandle2D(ObjectHandle handle) const {
+	return Get(handle) ? GetBoundColliderHandle(slots_[handle.index].collider2D) : Collision::ColliderHandle{};
+}
+
+Collision::ColliderEvents GameObjectWorld::GetCollisionEvents2D(ObjectHandle handle) const {
+	return Get(handle) ? GetBoundCollisionEvents(slots_[handle.index].collider2D) : Collision::ColliderEvents{};
+}
+
+Collision::ColliderHandle GameObjectWorld::GetBoundColliderHandle(const std::optional<ColliderBinding>& binding) {
+	if (binding && !binding->world.expired()) {
+		return binding->handle;
 	}
 	return {};
 }
 
-Collision::ColliderEvents GameObjectWorld::GetCollisionEvents(ObjectHandle handle) const {
-	if (!Get(handle) || !slots_[handle.index].collider) {
+Collision::ColliderEvents GameObjectWorld::GetBoundCollisionEvents(const std::optional<ColliderBinding>& binding) {
+	if (!binding) {
 		return {};
 	}
-	const ColliderBinding& binding = *slots_[handle.index].collider;
-	const auto world = binding.world.lock();
-	return world ? world->GetEvents(binding.handle) : Collision::ColliderEvents{};
+	const auto world = binding->world.lock();
+	return world ? world->GetEvents(binding->handle) : Collision::ColliderEvents{};
 }
 
 void GameObjectWorld::AttachNativeScript(ObjectHandle handle, std::string_view scriptId) {
@@ -340,15 +364,16 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 			if (!object->IsEnabled() || !component || !component->isStarted_) {
 				continue;
 			}
-			const auto events = GetCollisionEvents(owner);
 			const auto append = [&](std::span<const Collision::ColliderCollision> collisions, CollisionCallback callback) {
 				for (const auto& collision : collisions) {
 					pendingCollisions.push_back({ owner, component->script_, collision, callback });
 				}
 			};
-			append(events.enter, &NativeScript::OnCollisionEnter);
-			append(events.stay, &NativeScript::OnCollisionStay);
-			append(events.exit, &NativeScript::OnCollisionExit);
+			for (const auto& events : { GetCollisionEvents(owner), GetCollisionEvents2D(owner) }) {
+				append(events.enter, &NativeScript::OnCollisionEnter);
+				append(events.stay, &NativeScript::OnCollisionStay);
+				append(events.exit, &NativeScript::OnCollisionExit);
+			}
 		}
 		for (const auto& event : pendingCollisions) {
 			const GameObject* object = Get(event.owner);

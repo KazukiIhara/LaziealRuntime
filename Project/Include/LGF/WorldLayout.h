@@ -37,7 +37,8 @@ namespace LGF {
 		Collider3D,
 		Transform2D,
 		SpriteRendererDesc,
-		NativeScriptDesc>;
+		NativeScriptDesc,
+		Collider2D>;
 
 	enum class WorldLayoutMode { Game, Preview };
 

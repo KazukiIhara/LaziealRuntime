@@ -30,6 +30,15 @@ namespace {
 		return component == object.components.end() ? nullptr : std::get_if<T>(&*component);
 	}
 
+	void ForEachCollider(auto& object, const auto& edit) {
+		if (auto* collider = FindComponent<Collider3D>(object)) {
+			edit(*collider);
+		}
+		if (auto* collider = FindComponent<Collider2D>(object)) {
+			edit(*collider);
+		}
+	}
+
 	void EnsureTransform3D(GameObjectDesc& object) {
 		if (!FindComponent<Transform3D>(object)) {
 			object.components.emplace_back(Transform3D{});
@@ -88,7 +97,7 @@ namespace {
 		return changed;
 	}
 
-	bool EditCollider3D(Collider3D& collider, const WorldLayout& layout) {
+	bool EditColliderWorld(auto& collider, const WorldLayout& layout) {
 		bool changed = false;
 		if (ImGui::BeginCombo("World", collider.worldId.c_str())) {
 			for (const auto& object : layout.objects) {
@@ -109,22 +118,11 @@ namespace {
 			ImGui::EndCombo();
 		}
 
-		constexpr const char* shapes[]{ "Box", "Sphere" };
-		int shape = static_cast<int>(collider.shape);
-		if (ImGui::Combo("Shape", &shape, shapes, static_cast<int>(std::size(shapes)))) {
-			collider.shape = static_cast<Collider3D::Shape>(shape);
-			changed = true;
-		}
-		changed |= EditVector3("Center Offset", collider.centerOffset, 0.02f);
-		constexpr float minimumSize = 0.001f;
-		if (collider.shape == Collider3D::Shape::Box) {
-			changed |= EditFloat("Width", collider.size.x, minimumSize);
-			changed |= EditFloat("Height", collider.size.y, minimumSize);
-			changed |= EditFloat("Depth", collider.size.z, minimumSize);
-		} else {
-			changed |= EditFloat("Radius", collider.radius, minimumSize);
-		}
+		return changed;
+	}
 
+	bool EditColliderTags(auto& collider, const WorldLayout& layout) {
+		bool changed = false;
 		const auto owner = std::ranges::find(layout.objects, collider.worldId, &GameObjectDesc::id);
 		const auto* world = owner != layout.objects.end() ? FindComponent<ColliderWorldDesc>(*owner) : nullptr;
 		if (!world) {
@@ -158,6 +156,47 @@ namespace {
 			}
 			ImGui::EndCombo();
 		}
+		return changed;
+	}
+
+	bool EditCollider3D(Collider3D& collider, const WorldLayout& layout) {
+		bool changed = EditColliderWorld(collider, layout);
+		constexpr const char* shapes[]{ "Box", "Sphere" };
+		int shape = static_cast<int>(collider.shape);
+		if (ImGui::Combo("Shape", &shape, shapes, static_cast<int>(std::size(shapes)))) {
+			collider.shape = static_cast<Collider3D::Shape>(shape);
+			changed = true;
+		}
+		changed |= EditVector3("Center Offset", collider.centerOffset, 0.02f);
+		constexpr float minimumSize = 0.001f;
+		if (collider.shape == Collider3D::Shape::Box) {
+			changed |= EditFloat("Width", collider.size.x, minimumSize);
+			changed |= EditFloat("Height", collider.size.y, minimumSize);
+			changed |= EditFloat("Depth", collider.size.z, minimumSize);
+		} else {
+			changed |= EditFloat("Radius", collider.radius, minimumSize);
+		}
+		changed |= EditColliderTags(collider, layout);
+		return changed;
+	}
+
+	bool EditCollider2D(Collider2D& collider, const WorldLayout& layout) {
+		bool changed = EditColliderWorld(collider, layout);
+		constexpr const char* shapes[]{ "Box", "Circle" };
+		int shape = static_cast<int>(collider.shape);
+		if (ImGui::Combo("Shape", &shape, shapes, static_cast<int>(std::size(shapes)))) {
+			collider.shape = static_cast<Collider2D::Shape>(shape);
+			changed = true;
+		}
+		changed |= EditVector2("Center Offset", collider.centerOffset);
+		constexpr float minimumSize = 0.001f;
+		if (collider.shape == Collider2D::Shape::Box) {
+			changed |= EditFloat("Width", collider.size.x, minimumSize);
+			changed |= EditFloat("Height", collider.size.y, minimumSize);
+		} else {
+			changed |= EditFloat("Radius", collider.radius, minimumSize);
+		}
+		changed |= EditColliderTags(collider, layout);
 		return changed;
 	}
 
@@ -337,8 +376,12 @@ bool WorldEditor::DrawScriptIds() {
 
 bool WorldEditor::IsColliderWorldUsed(std::string_view id, const GameObjectDesc* ignored) const {
 	return std::ranges::any_of(layout_.objects, [&](const auto& object) {
-		const auto* collider = FindComponent<Collider3D>(object);
-		return &object != ignored && collider && collider->worldId == id;
+		if (&object == ignored) {
+			return false;
+		}
+		bool isUsed = false;
+		ForEachCollider(object, [&](const auto& collider) { isUsed |= collider.worldId == id; });
+		return isUsed;
 	});
 }
 
@@ -359,20 +402,25 @@ bool WorldEditor::DrawColliderWorldSettings(const GameObjectDesc& owner, Collide
 		ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - removeWidth));
 		if (EditText("##Tag", edited) && !edited.empty() && !world.HasTag(edited)) {
 			for (auto& object : layout_.objects) {
-				if (auto* collider = FindComponent<Collider3D>(object); collider && collider->worldId == owner.id) {
-					if (collider->tag == tag) {
-						collider->tag = edited;
+				ForEachCollider(object, [&](auto& collider) {
+					if (collider.worldId == owner.id) {
+						if (collider.tag == tag) {
+							collider.tag = edited;
+						}
+						std::ranges::replace(collider.targetTags, tag, edited);
 					}
-					std::ranges::replace(collider->targetTags, tag, edited);
-				}
+				});
 			}
 			tag = std::move(edited);
 			changed = true;
 		}
 		const bool isUsed = std::ranges::any_of(layout_.objects, [&](const auto& object) {
-			const auto* collider = FindComponent<Collider3D>(object);
-			return collider && collider->worldId == owner.id && (collider->tag == tag ||
-				std::ranges::find(collider->targetTags, tag) != collider->targetTags.end());
+			bool usesTag = false;
+			ForEachCollider(object, [&](const auto& collider) {
+				usesTag |= collider.worldId == owner.id && (collider.tag == tag ||
+					std::ranges::find(collider.targetTags, tag) != collider.targetTags.end());
+			});
+			return usesTag;
 		});
 		ImGui::SameLine();
 		ImGui::BeginDisabled(isUsed);
@@ -412,9 +460,11 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 	if (EditText("Id", id) && !id.empty() && std::ranges::find(layout_.objects, id, &GameObjectDesc::id) == layout_.objects.end()) {
 		if (FindComponent<ColliderWorldDesc>(object)) {
 			for (auto& entry : layout_.objects) {
-				if (auto* collider = FindComponent<Collider3D>(entry); collider && collider->worldId == object.id) {
-					collider->worldId = id;
-				}
+				ForEachCollider(entry, [&](auto& collider) {
+					if (collider.worldId == object.id) {
+						collider.worldId = id;
+					}
+				});
 			}
 		}
 		object.id = std::move(id);
@@ -490,6 +540,15 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 		changed |= EditVector2("Position", transform->translation);
 		changed |= ImGui::DragFloat("Rotation (rad)", &transform->rotation, 0.01f);
 		changed |= EditVector2("Scale", transform->scale, 0.01f);
+		ImGui::TreePop();
+	}
+	if (auto* collider = FindComponent<Collider2D>(object); collider && ImGui::TreeNodeEx("Collider2D", componentFlags)) {
+		changed |= EditCollider2D(*collider, layout_);
+		if (ImGui::Button("Remove Collider")) {
+			std::erase_if(object.components, [](const auto& component) { return std::holds_alternative<Collider2D>(component); });
+			rebuildPreview_ = true;
+			changed = true;
+		}
 		ImGui::TreePop();
 	}
 	if (auto* sprite = FindComponent<SpriteRendererDesc>(object); sprite && ImGui::TreeNodeEx("SpriteRenderer", componentFlags)) {
@@ -599,6 +658,17 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 		show3D_ = false;
 		added = true;
 	}
+	if (ImGui::MenuItem("Collider2D", nullptr, false, hasColliderWorld && !FindComponent<Collider2D>(object))) {
+		if (!FindComponent<Transform2D>(object)) {
+			object.components.emplace_back(Transform2D{});
+		}
+		object.components.emplace_back(Collider2D{ .worldId = owner->id });
+		show3D_ = false;
+		added = true;
+	}
+	if (!hasColliderWorld && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+		ImGui::SetTooltip("Add ColliderWorld to a GameObject first.");
+	}
 	if (ImGui::MenuItem("SpriteRenderer...", nullptr, false, !FindComponent<SpriteRendererDesc>(object))) {
 		if (auto path = pickAsset(false)) {
 			if (!FindComponent<Transform2D>(object)) {
@@ -649,6 +719,9 @@ void WorldEditor::SyncObject(const GameObjectDesc& description) {
 		object->SetComponent(*light);
 	}
 	if (const auto* collider = FindComponent<Collider3D>(description)) {
+		object->SetComponent(*collider);
+	}
+	if (const auto* collider = FindComponent<Collider2D>(description)) {
 		object->SetComponent(*collider);
 	}
 }
@@ -739,6 +812,12 @@ bool WorldEditor::DrawPreview(const std::filesystem::path& directory) {
 			const auto* collider = FindComponent<Collider3D>(object);
 			if (transform && collider) {
 				LevelEditorPreview::DrawCollider3D(collider->GetWorldShape(*transform), camera_, origin, size);
+			}
+		} else {
+			const auto* transform = FindComponent<Transform2D>(object);
+			const auto* collider = FindComponent<Collider2D>(object);
+			if (transform && collider) {
+				LevelEditorPreview::DrawCollider2D(collider->GetWorldShape(*transform), origin, size, scale);
 			}
 		}
 	}

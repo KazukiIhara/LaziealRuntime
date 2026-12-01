@@ -65,6 +65,20 @@ namespace LGF {
 		Collision::ColliderShape GetWorldShape(const Transform3D& transform) const;
 	};
 
+	struct Collider2D {
+		enum class Shape { Box, Circle };
+
+		Shape shape = Shape::Box;
+		Vector2 centerOffset{};
+		Vector2 size{ 32.0f, 32.0f };
+		float radius = 16.0f;
+		std::string worldId;
+		Collision::CollisionTag tag = "Default";
+		Collision::CollisionTagList targetTags;
+
+		Collision::ColliderShape2D GetWorldShape(const Transform2D& transform) const;
+	};
+
 	struct SpriteRenderer {
 		Texture texture;
 		/// <summary>Transform2Dの位置に合わせる画像内の基準点。拡縮と回転の中心になる。</summary>
@@ -137,6 +151,7 @@ namespace LGF {
 			std::optional<Collider3D>,
 			std::optional<Transform2D>,
 			std::optional<SpriteRenderer>,
+			std::optional<Collider2D>,
 			std::optional<NativeScriptComponent>> components_;
 	};
 
@@ -157,12 +172,14 @@ namespace LGF {
 		std::size_t GetObjectCount() const;
 
 		const Collision::ColliderWorld* GetColliderWorld(std::string_view objectId) const;
-		/// <summary>Transform3Dの変更を、衝突イベントを更新せずコライダーに反映する。</summary>
+		/// <summary>Transformの変更を、衝突イベントを更新せずコライダーに反映する。</summary>
 		void SyncColliders();
 		/// <summary>コライダーを同期して衝突イベントを更新する。</summary>
 		void StepCollisions();
 		Collision::ColliderHandle GetColliderHandle(ObjectHandle handle) const;
 		Collision::ColliderEvents GetCollisionEvents(ObjectHandle handle) const;
+		Collision::ColliderHandle GetColliderHandle2D(ObjectHandle handle) const;
+		Collision::ColliderEvents GetCollisionEvents2D(ObjectHandle handle) const;
 
 		void AttachNativeScript(ObjectHandle handle, std::string_view scriptId);
 		/// <summary>スクリプトの更新、衝突判定、衝突イベントの通知を行う。</summary>
@@ -187,9 +204,15 @@ namespace LGF {
 			std::unique_ptr<GameObject> object;
 			uint32_t generation{};
 			std::optional<ColliderBinding> collider;
+			std::optional<ColliderBinding> collider2D;
 		};
 
-		void RemoveCollider(Slot& slot);
+		static void RemoveCollider(std::optional<ColliderBinding>& binding);
+		template <class Collider, class Transform>
+		void SyncCollider(std::optional<ColliderBinding>& binding, ObjectHandle handle,
+			const GameObject& object, const Collider* collider, const Transform* transform);
+		static Collision::ColliderHandle GetBoundColliderHandle(const std::optional<ColliderBinding>& binding);
+		static Collision::ColliderEvents GetBoundCollisionEvents(const std::optional<ColliderBinding>& binding);
 		void FinishNativeScriptUpdate();
 
 		std::vector<Slot> slots_;

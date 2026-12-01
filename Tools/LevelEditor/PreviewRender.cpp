@@ -131,3 +131,24 @@ void LevelEditorPreview::DrawCollider3D(const Collision::ColliderShape& shape, c
 	}
 	drawList->PopClipRect();
 }
+
+void LevelEditorPreview::DrawCollider2D(const Collision::ColliderShape2D& shape, const ImVec2& origin, const ImVec2& size, float scale) {
+	ImDrawList* drawList = ImGui::GetWindowDrawList();
+	constexpr ImU32 color = IM_COL32(96, 230, 155, 255);
+	const auto project = [&](const Vector2& point) {
+		return ImVec2(origin.x + point.x * scale, origin.y + point.y * scale);
+	};
+
+	drawList->PushClipRect(origin, { origin.x + size.x, origin.y + size.y }, true);
+	if (const auto* box = std::get_if<Collision::Box2D>(&shape)) {
+		const auto rotation = Math::MakeRotateMatrix(box->rotation);
+		const auto corner = [&](float x, float y) {
+			return project(box->center + Math::Transform(Vector2{ x, y } * box->halfExtents, rotation));
+		};
+		const ImVec2 corners[]{ corner(-1.0f, -1.0f), corner(1.0f, -1.0f), corner(1.0f, 1.0f), corner(-1.0f, 1.0f) };
+		drawList->AddPolyline(corners, 4, color, 1.0f, ImDrawFlags_Closed);
+	} else if (const auto* circle = std::get_if<Collision::Circle2D>(&shape)) {
+		drawList->AddCircle(project(circle->center), circle->radius * scale, color);
+	}
+	drawList->PopClipRect();
+}

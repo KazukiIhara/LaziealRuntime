@@ -9,9 +9,7 @@ namespace {
 
 	using namespace LGF::Collision;
 
-	std::optional<Contact> CollideShapes(
-		const ColliderShape& first,
-		const ColliderShape& second) {
+	std::optional<Contact> CollideShapes(const auto& first, const auto& second) {
 		return std::visit(
 			[](const auto& firstShape, const auto& secondShape) {
 				return Collide(firstShape, secondShape);
@@ -81,6 +79,18 @@ namespace LGF::Collision {
 
 	ColliderHandle ColliderWorld::Add(
 		const ColliderShape& shape,
+		const ColliderOptions& options) {
+		return AddCollider(shape, options);
+	}
+
+	ColliderHandle ColliderWorld::Add(
+		const ColliderShape2D& shape,
+		const ColliderOptions& options) {
+		return AddCollider(shape, options);
+	}
+
+	ColliderHandle ColliderWorld::AddCollider(
+		const Shape& shape,
 		const ColliderOptions& options) {
 		const std::optional<uint32_t> tagIndex = FindTagIndex(options.tag);
 		std::vector<uint32_t> targetTagIndices;
@@ -197,8 +207,16 @@ namespace LGF::Collision {
 	bool ColliderWorld::SetShape(
 		ColliderHandle handle,
 		const ColliderShape& shape) {
+		return SetColliderShape(handle, shape);
+	}
+
+	bool ColliderWorld::SetShape(ColliderHandle handle, const ColliderShape2D& shape) {
+		return SetColliderShape(handle, shape);
+	}
+
+	bool ColliderWorld::SetColliderShape(ColliderHandle handle, const Shape& shape) {
 		Slot* slot = FindSlot(handle);
-		if (!slot) {
+		if (!slot || slot->shape.index() != shape.index()) {
 			return false;
 		}
 		slot->shape = shape;
@@ -278,8 +296,18 @@ namespace LGF::Collision {
 
 	std::optional<ColliderState> ColliderWorld::GetCollider(
 		ColliderHandle handle) const {
+		return GetColliderState<ColliderState>(handle);
+	}
+
+	std::optional<ColliderState2D> ColliderWorld::GetCollider2D(ColliderHandle handle) const {
+		return GetColliderState<ColliderState2D>(handle);
+	}
+
+	template <class State>
+	std::optional<State> ColliderWorld::GetColliderState(ColliderHandle handle) const {
 		const Slot* slot = FindSlot(handle);
-		if (!slot) {
+		const auto* shape = slot ? std::get_if<decltype(State::shape)>(&slot->shape) : nullptr;
+		if (!shape) {
 			return std::nullopt;
 		}
 		CollisionTagList targetTags;
@@ -288,12 +316,12 @@ namespace LGF::Collision {
 			targetTags.push_back(tags_[tagIndex]);
 		}
 
-		return ColliderState{
+		return State{
 			.handle = handle,
 			.tag = tags_[slot->tagIndex],
 			.targetTags = std::move(targetTags),
 			.objectHandle = slot->objectHandle,
-			.shape = slot->shape,
+			.shape = *shape,
 			.enabled = slot->isEnabled,
 		};
 	}
@@ -317,8 +345,13 @@ namespace LGF::Collision {
 		for (const CollisionPair& pair : collisionPairs_) {
 			Slot& firstSlot = slots_[pair.firstIndex];
 			Slot& secondSlot = slots_[pair.secondIndex];
-			const std::optional<Contact> contact =
-				CollideShapes(firstSlot.shape, secondSlot.shape);
+			if (firstSlot.shape.index() != secondSlot.shape.index()) {
+				continue;
+			}
+			const bool is2D = std::holds_alternative<ColliderShape2D>(firstSlot.shape);
+			const auto contact = is2D
+				? CollideShapes(std::get<ColliderShape2D>(firstSlot.shape), std::get<ColliderShape2D>(secondSlot.shape))
+				: CollideShapes(std::get<ColliderShape>(firstSlot.shape), std::get<ColliderShape>(secondSlot.shape));
 			if (!contact) {
 				continue;
 			}
@@ -337,6 +370,7 @@ namespace LGF::Collision {
 					.tag = tags_[secondSlot.tagIndex],
 					.objectHandle = secondSlot.objectHandle,
 					.contact = *contact,
+					.is2D = is2D,
 				});
 			}
 			if (pair.notifySecond) {
@@ -345,6 +379,7 @@ namespace LGF::Collision {
 					.tag = tags_[firstSlot.tagIndex],
 					.objectHandle = firstSlot.objectHandle,
 					.contact = ReverseContact(*contact),
+					.is2D = is2D,
 				});
 			}
 		}
@@ -380,8 +415,11 @@ namespace LGF::Collision {
 				continue;
 			}
 
-			const std::optional<RaycastHit> hit =
-				RaycastShape(ray, slot.shape, closestDistance);
+			const auto* shape = std::get_if<ColliderShape>(&slot.shape);
+			if (!shape) {
+				continue;
+			}
+			const auto hit = RaycastShape(ray, *shape, closestDistance);
 			if (!hit || hit->distance > closestDistance) {
 				continue;
 			}
