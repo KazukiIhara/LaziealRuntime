@@ -20,13 +20,13 @@ public:
 	void Open(LGF::UILayout2D layout);
 	const LGF::UILayout2D& GetLayout() const;
 	void SetSavedLayout(LGF::UILayout2D layout);
-	bool Draw(const LGF::Font2D& font, const std::filesystem::path& directory,
-		const TexturePicker& pickTexture, const std::function<void()>& drawPreviewToolbar);
+	bool Draw(const LGF::Font2D& font, const std::filesystem::path& directory, const TexturePicker& pickTexture, const std::function<void()>& drawPreviewToolbar);
 
 private:
 	const LGF::UILayoutElement2D* FindElement(std::string_view id) const;
 	bool HasAncestor(const LGF::UILayoutElement2D& element, std::string_view id) const;
 	void AddElement(LGF::UIElementType type);
+	bool DrawElementList();
 	void DrawHierarchy(std::string_view parentId);
 	bool DrawInspector(const std::filesystem::path& directory, const TexturePicker& pickTexture);
 	void RebuildPreview(const LGF::Font2D& font, const std::filesystem::path& directory);

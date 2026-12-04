@@ -46,16 +46,15 @@ void UILayoutEditor::SetSavedLayout(UILayout2D layout) {
 	rebuildPreview_ = true;
 }
 
-bool UILayoutEditor::Draw(const Font2D& font, const std::filesystem::path& directory,
-	const TexturePicker& pickTexture, const std::function<void()>& drawPreviewToolbar) {
+bool UILayoutEditor::Draw(const Font2D& font, const std::filesystem::path& directory, const TexturePicker& pickTexture, const std::function<void()>& drawPreviewToolbar) {
 	bool changed = false;
-	if (ImGui::BeginTable("UI layout", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
-		ImGui::TableSetupColumn("Hierarchy", ImGuiTableColumnFlags_WidthFixed, 305.0f);
+	if (ImGui::BeginTable("UI layout", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+		ImGui::TableSetupColumn("Hierarchy", ImGuiTableColumnFlags_WidthFixed, 220.0f);
 		ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
+		ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, 290.0f);
 		ImGui::TableNextColumn();
 		if (ImGui::BeginChild("Hierarchy")) {
-			changed = DrawInspector(directory, pickTexture);
-			// Inspectorで構造や設定を変えたら、レイアウトからプレビューを作り直す。
+			changed = DrawElementList();
 			rebuildPreview_ |= changed;
 		}
 		ImGui::EndChild();
@@ -65,6 +64,13 @@ bool UILayoutEditor::Draw(const Font2D& font, const std::filesystem::path& direc
 		if (ImGui::BeginChild("Preview", {}, ImGuiChildFlags_None, previewFlags)) {
 			drawPreviewToolbar();
 			changed |= DrawPreview(font, directory);
+		}
+		ImGui::EndChild();
+		ImGui::TableNextColumn();
+		if (ImGui::BeginChild("UI inspector")) {
+			const bool inspectorChanged = DrawInspector(directory, pickTexture);
+			rebuildPreview_ |= inspectorChanged;
+			changed |= inspectorChanged;
 		}
 		ImGui::EndChild();
 		ImGui::EndTable();
@@ -138,8 +144,8 @@ void UILayoutEditor::DrawHierarchy(std::string_view parentId) {
 	}
 }
 
-bool UILayoutEditor::DrawInspector(const std::filesystem::path& directory, const TexturePicker& pickTexture) {
-	bool changed = EditVector2("Layout size", layout_.size, 1.0f, 1.0f, 8192.0f);
+bool UILayoutEditor::DrawElementList() {
+	bool changed = false;
 	ImGui::SeparatorText("Hierarchy");
 	if (ImGui::Button("Add...")) {
 		ImGui::OpenPopup("Add element");
@@ -154,6 +160,12 @@ bool UILayoutEditor::DrawInspector(const std::filesystem::path& directory, const
 		ImGui::EndPopup();
 	}
 	DrawHierarchy({});
+	return changed;
+}
+
+bool UILayoutEditor::DrawInspector(const std::filesystem::path& directory, const TexturePicker& pickTexture) {
+	ImGui::SeparatorText("Inspector");
+	bool changed = EditVector2("Layout size", layout_.size, 1.0f, 1.0f, 8192.0f);
 	if (!selectedIndex_) {
 		return changed;
 	}
