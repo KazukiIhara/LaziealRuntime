@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 
 namespace LGF {
 
@@ -31,6 +32,9 @@ namespace LGF {
 		UIWorld world;
 		/// <summary>レイアウトの要素と同じ順序で格納する。</summary>
 		std::vector<UIHandle> handles;
+		std::map<std::string, UIHandle, std::less<>> handlesById;
+
+		UIHandle FindElement(std::string_view id) const;
 	};
 
 	UILayout2D LoadUILayout2D(const std::filesystem::path& filePath);

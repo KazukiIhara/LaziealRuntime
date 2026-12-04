@@ -3,10 +3,12 @@
 #include "LGF/Graphics/Graphics3D.h"
 #include "LGF/Graphics/PointLight.h"
 #include "LGF/Graphics/Sprite.h"
+#include "LGF/Window.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <ranges>
 #include <stdexcept>
 
 using namespace LGF;
@@ -19,6 +21,11 @@ namespace {
 	auto& GetNativeScriptFactories() {
 		static std::map<std::string, NativeScriptFactory, std::less<>> factories;
 		return factories;
+	}
+
+	Vector2 GetUIScreenSize() {
+		const auto size = Window::GetSize();
+		return { static_cast<float>(size.width), static_cast<float>(size.height) };
 	}
 
 	void DrawPrimitive2D(const PrimitiveRenderer2D& renderer, const Transform2D& transform) {
@@ -53,6 +60,29 @@ NativeScriptComponent::NativeScriptComponent(std::unique_ptr<NativeScript> scrip
 ColliderWorldComponent::ColliderWorldComponent(const Collision::CollisionTagList& tags)
 	: world_(std::make_shared<Collision::ColliderWorld>()) {
 	world_->RegisterTags(tags);
+}
+
+UILayoutComponent::UILayoutComponent(UILayoutInstance2D instance) :
+	instance_(std::move(instance)) {
+}
+
+UILayoutComponent::UILayoutComponent(const UILayout2D& layout, const Font2D& font, const std::filesystem::path& assetDirectory) :
+	instance_(CreateUIWorld2D(layout, font, [&assetDirectory](std::string_view reference) {
+		const std::filesystem::path path(std::u8string(reference.begin(), reference.end()));
+		return Texture((assetDirectory / path).lexically_normal(), TextureLoadDesc::Color());
+	})) {
+}
+
+UIWorld& UILayoutComponent::GetWorld() {
+	return instance_.world;
+}
+
+const UIWorld& UILayoutComponent::GetWorld() const {
+	return instance_.world;
+}
+
+UIHandle UILayoutComponent::FindElement(std::string_view id) const {
+	return instance_.FindElement(id);
 }
 
 Collision::ColliderShape Collider3D::GetWorldShape(const Transform3D& transform) const {
@@ -426,6 +456,80 @@ void GameObjectWorld::Draw() const {
 	SetSceneLights();
 	Draw3D();
 	Draw2D();
+	DrawUI();
+}
+
+void GameObjectWorld::UpdateUI(const UIWorldInput& input) {
+	UpdateUI(input, GetUIScreenSize());
+}
+
+void GameObjectWorld::ResolveUILayout(const GameObject& object, UILayoutComponent& layout, const Vector2& screenSize) {
+	layout.GetWorld().ResolveLayout(
+		screenSize,
+		object.GetComponent<Transform2D>(),
+		object.GetComponent<Transform3D>());
+}
+
+void GameObjectWorld::SyncUITransforms() {
+	const Vector2 screenSize = GetUIScreenSize();
+	for (auto& slot : slots_) {
+		if (auto* layout = slot.object ? slot.object->GetComponent<UILayoutComponent>() : nullptr) {
+			ResolveUILayout(*slot.object, *layout, screenSize);
+		}
+	}
+}
+
+void GameObjectWorld::UpdateUI(const UIWorldInput& input, const Vector2& screenSize) {
+	UIWorld* hoveredWorld = nullptr;
+	UIWorld* capturedWorld = nullptr;
+	UIWorld* navigationWorld = nullptr;
+	// 描画と逆順に調べ、前面のボタンにカーソル入力を渡す。
+	for (auto& slot : slots_ | std::views::reverse) {
+		auto* layout = slot.object ? slot.object->GetComponent<UILayoutComponent>() : nullptr;
+		if (!layout) {
+			continue;
+		}
+		auto& world = layout->GetWorld();
+		ResolveUILayout(*slot.object, *layout, screenSize);
+		if (!slot.object->IsEnabled()) {
+			world.cursorCapturedButton_ = {};
+			world.navigationCapturedButton_ = {};
+			continue;
+		}
+		if (!navigationWorld) {
+			navigationWorld = &world;
+		}
+		if (input.isCursorEnabled && !hoveredWorld && world.FindHovered2D(input.cursorPosition).IsValid()) {
+			hoveredWorld = &world;
+		}
+		if (input.isCursorEnabled && input.isCursorPressed && !capturedWorld && world.IsValid(world.cursorCapturedButton_)) {
+			capturedWorld = &world;
+		}
+	}
+	const UIWorld* cursorWorld = capturedWorld ? capturedWorld : hoveredWorld;
+	for (auto& slot : slots_) {
+		if (auto* layout = slot.object ? slot.object->GetComponent<UILayoutComponent>() : nullptr) {
+			auto& world = layout->GetWorld();
+			UIWorldInput worldInput = input;
+			worldInput.isCursorEnabled = &world == cursorWorld;
+			if (&world != navigationWorld) {
+				worldInput.selectionChange = UISelectionChange::None;
+				worldInput.isNavigationPressed = false;
+			}
+			world.UpdateInput(worldInput, slot.object->IsEnabled());
+		}
+	}
+}
+
+void GameObjectWorld::DrawUI() const {
+	for (const Slot& slot : slots_) {
+		if (!slot.object || !slot.object->IsEnabled()) {
+			continue;
+		}
+		if (const auto* layout = slot.object->GetComponent<UILayoutComponent>()) {
+			layout->GetWorld().Draw();
+		}
+	}
 }
 
 void GameObjectWorld::Draw3D() const {

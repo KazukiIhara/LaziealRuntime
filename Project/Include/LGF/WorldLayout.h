@@ -39,7 +39,8 @@ namespace LGF {
 		SpriteRendererDesc,
 		NativeScriptDesc,
 		Collider2D,
-		PrimitiveRenderer2D>;
+		PrimitiveRenderer2D,
+		UILayout2D>;
 
 	enum class WorldLayoutMode { Game, Preview };
 
@@ -60,7 +61,6 @@ namespace LGF {
 	void SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayout& layout);
 
 	/// <summary>配置からWorldを作る。アセットの相対パスはassetDirectoryを基準に解決する。</summary>
-	GameObjectWorld CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory,
-		WorldLayoutMode mode = WorldLayoutMode::Game);
+	GameObjectWorld CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory, WorldLayoutMode mode = WorldLayoutMode::Game, const Font2D* uiFont = nullptr);
 
 }

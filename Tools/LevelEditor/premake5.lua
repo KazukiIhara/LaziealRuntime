@@ -14,6 +14,11 @@ return function(runtimeDirectory, projectDirectory, outputDirectory, levelDataDi
 
     includedirs { runtimeDirectory .. "/Tools/LevelEditor/Externals/ImGuizmo" }
 
+    local editorAssets = path.translate(path.getrelative(projectDirectory, runtimeDirectory .. "/Tools/LevelEditor/Assets"), "\\")
+    postbuildcommands {
+        'xcopy /E /I /Y /D "$(ProjectDir)' .. editorAssets .. '" "$(TargetDir)Assets\\Editor"',
+    }
+
     filter "files:**/ImGuizmo.cpp"
         disablewarnings { "4245" }
     filter {}

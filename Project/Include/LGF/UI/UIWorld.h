@@ -17,6 +17,8 @@
 namespace LGF {
 	class Camera3D;
 	class UIPanel3D;
+	struct Transform2D;
+	struct Transform3D;
 
 	/// <summary>UIWorldに登録された要素を識別する世代付きハンドル</summary>
 	struct UIHandle {
@@ -51,16 +53,18 @@ namespace LGF {
 
 	/// <summary>画面または親領域を基準にUI要素を配置する情報</summary>
 	struct UITransform {
+		/// <summary>GameObjectに属するCanvasでは、Transform2Dからのオフセット。</summary>
 		Vector2 position{};
 		Vector2 size{};
 		/// <summary>画面または親領域に対する0.0から1.0の基準位置</summary>
-		Vector2 anchor{};
+		Vector2 parentAnchor{};
 		/// <summary>UI要素自身のサイズに対する0.0から1.0の基準位置</summary>
-		Vector2 pivot{};
+		Vector2 selfAnchor{};
 	};
 
 	/// <summary>3D空間または親要素を基準にUI要素を配置する情報</summary>
 	struct UITransform3D {
+		/// <summary>GameObjectに属するCanvasでは、Transform3Dを基準とするローカル座標。</summary>
 		Vector3 position{};
 		Vector2 size{ 1.0f, 1.0f };
 		Quaternion rotation{};
@@ -291,13 +295,15 @@ namespace LGF {
 		void DrawHitboxes3D(const Vector4& color = { 1.0f, 0.0f, 0.0f, 1.0f }) const;
 
 	private:
+		friend class GameObjectWorld;
+		void UpdateInput(const UIWorldInput& input, bool isEnabled = true);
 		UIHandle AddElement(UIElementType type, UICanvasSpace space, const UIElementDesc& desc);
 		ElementSlot* FindSlot(UIHandle handle);
 		const ElementSlot* FindSlot(UIHandle handle) const;
 		bool CanHaveChildren(const ElementSlot& slot) const;
 		bool IsButton(const ElementSlot& slot) const;
-		void ResolveLayout(const Vector2& screenSize);
-		void ResolveElement(UIHandle handle, const Rect2D* parentRect, const Matrix4x4* parentMatrix, bool parentVisible, bool parentEnabled, UIWorldOrientation orientation);
+		void ResolveLayout(const Vector2& screenSize, const Transform2D* owner2D = nullptr, const Transform3D* owner3D = nullptr);
+		void ResolveElement(UIHandle handle, const Rect2D* parentRect, const Matrix4x4* parentMatrix, bool parentVisible, bool parentEnabled, UIWorldOrientation orientation, const Transform3D* owner3D = nullptr);
 		void RemoveSingle(UIHandle handle);
 		void DrawElement(const ElementSlot& slot) const;
 		void DrawButton2D(const ElementSlot& slot, const Font2D& font, const UIButtonStyle& style) const;

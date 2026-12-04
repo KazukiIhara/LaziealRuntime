@@ -11,7 +11,9 @@
 #include "LGF/Graphics/Transform3D.h"
 #include "LGF/NativeScript.h"
 #include "LGF/ObjectHandle.h"
+#include "LGF/UI/UILayout2D.h"
 
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -99,6 +101,20 @@ namespace LGF {
 		Vector2 pivot{ 0.5f, 0.5f };
 	};
 
+	/// <summary>GameObjectに属するUI。Canvasの配置は持ち主のTransformを基準とする。</summary>
+	class UILayoutComponent {
+	public:
+		explicit UILayoutComponent(UILayoutInstance2D instance);
+		UILayoutComponent(const UILayout2D& layout, const Font2D& font, const std::filesystem::path& assetDirectory);
+
+		UIWorld& GetWorld();
+		const UIWorld& GetWorld() const;
+		UIHandle FindElement(std::string_view id) const;
+
+	private:
+		UILayoutInstance2D instance_;
+	};
+
 	class NativeScriptComponent {
 	public:
 		explicit NativeScriptComponent(std::unique_ptr<NativeScript> script);
@@ -167,6 +183,7 @@ namespace LGF {
 			std::optional<SpriteRenderer>,
 			std::optional<Collider2D>,
 			std::optional<PrimitiveRenderer2D>,
+			std::optional<UILayoutComponent>,
 			std::optional<NativeScriptComponent>> components_;
 	};
 
@@ -200,12 +217,19 @@ namespace LGF {
 		/// <summary>スクリプトの更新、衝突判定、衝突イベントの通知を行う。</summary>
 		void UpdateNativeScripts(float deltaTime, LevelPlayer* levelPlayer = nullptr);
 		bool IsUpdatingNativeScripts() const;
+		/// <summary>UIの配置と入力を更新する。画面上のカーソル入力は前面のボタンを優先する。</summary>
+		void UpdateUI(const UIWorldInput& input);
+		void UpdateUI(const UIWorldInput& input, const Vector2& screenSize);
+		/// <summary>入力を更新せず、持ち主の現在のTransformでUIを配置し直す。</summary>
+		void SyncUITransforms();
 
 		/// <summary>有効な点光源をフレームの上限まで追加する。Draw()からも呼ばれる。</summary>
 		void SetSceneLights() const;
 		void Draw() const;
 		void Draw2D() const;
 		void Draw3D() const;
+		/// <summary>有効なGameObjectのUIを描画する。Draw()からも呼ばれる。</summary>
+		void DrawUI() const;
 
 	private:
 		struct ColliderBinding {
@@ -229,6 +253,7 @@ namespace LGF {
 		static Collision::ColliderHandle GetBoundColliderHandle(const std::optional<ColliderBinding>& binding);
 		static Collision::ColliderEvents GetBoundCollisionEvents(const std::optional<ColliderBinding>& binding);
 		void FinishNativeScriptUpdate();
+		static void ResolveUILayout(const GameObject& object, UILayoutComponent& layout, const Vector2& screenSize);
 
 		std::vector<Slot> slots_;
 		std::vector<uint32_t> freeSlots_;

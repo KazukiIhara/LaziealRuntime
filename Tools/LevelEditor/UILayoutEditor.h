@@ -14,8 +14,10 @@ struct ImVec2;
 
 class UILayoutEditor {
 public:
+	/// <summary>選んだテクスチャのパスを、編集中のファイルを基準に返す。</summary>
 	using TexturePicker = std::function<std::optional<std::filesystem::path>()>;
 
+	static LGF::UILayout2D CreateNewLayout();
 	void NewLayout();
 	void Open(LGF::UILayout2D layout);
 	const LGF::UILayout2D& GetLayout() const;

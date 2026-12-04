@@ -196,9 +196,7 @@ void Framework::BeginFrame() {
 	graphicsSystem_->BeginFrame();
 	if (level_) {
 		level_->isDrawnThisFrame = false;
-	}
-	if (level_ && level_->ui) {
-		level_->ui->world.Update({
+		level_->objects.UpdateUI({
 			.cursorPosition = Cursor::Pos(),
 			.isCursorPressed = Mouse::Left.Press(),
 			.isCursorEnabled = IsWindowFocused(),
@@ -209,10 +207,8 @@ void Framework::BeginFrame() {
 void Framework::DrawLevel() {
 	if (isFrameStarted_ && level_ && !level_->isDrawnThisFrame) {
 		level_->isDrawnThisFrame = true;
+		level_->objects.SyncUITransforms();
 		level_->objects.Draw();
-		if (level_->ui) {
-			level_->ui->world.Draw();
-		}
 	}
 }
 

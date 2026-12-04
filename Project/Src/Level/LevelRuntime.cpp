@@ -68,19 +68,19 @@ LevelIoResult Framework::SetLevelData(const std::filesystem::path& fileName) {
 		}
 		if (!data.uiLayoutPath.empty()) {
 			const UILayout2D layout = LoadUILayout2D(data.uiLayoutPath);
-			const std::filesystem::path uiDirectory = data.uiLayoutPath.parent_path();
-			nextLevel->ui = CreateUIWorld2D(
-				layout,
-				Detail::LoadLevelFont(),
-				[&uiDirectory](std::string_view reference) {
-					const std::filesystem::path texturePath(std::u8string(reference.begin(), reference.end()));
-					return Texture(ResolveReference(texturePath, uiDirectory), TextureLoadDesc::Color());
-				});
-			for (std::size_t index = 0u; index < layout.elements.size(); ++index) {
-				nextLevel->uiHandles.emplace(layout.elements[index].id, nextLevel->ui->handles[index]);
+			// Level.UIで指定した既存のUIも、World内の画面UIとして扱う。
+			std::string id = "LevelUI";
+			for (std::size_t suffix = 2u; nextLevel->objects.Find(id); ++suffix) {
+				id = "LevelUI" + std::to_string(suffix);
 			}
-			nextLevel->ui->world.Update({ .isCursorEnabled = false });
+			nextLevel->legacyUI = nextLevel->objects.Add(id);
+			auto* object = nextLevel->objects.Get(nextLevel->legacyUI);
+			if (!object) {
+				throw std::runtime_error("Failed to add GameObject: " + id);
+			}
+			object->SetComponent(UILayoutComponent{ layout, Detail::LoadLevelFont(), data.uiLayoutPath.parent_path() });
 		}
+		nextLevel->objects.UpdateUI({ .isCursorEnabled = false });
 		level_ = std::move(nextLevel);
 		return { .succeeded = true };
 	} catch (const std::exception& error) {
@@ -100,17 +100,15 @@ const LevelData* Framework::GetLevelData() const {
 }
 
 UIWorld* Framework::GetLevelUIWorld() {
-	return level_ && level_->ui ? &level_->ui->world : nullptr;
+	auto* object = level_ ? level_->objects.Get(level_->legacyUI) : nullptr;
+	auto* ui = object ? object->GetComponent<UILayoutComponent>() : nullptr;
+	return ui ? &ui->GetWorld() : nullptr;
 }
 
 UIHandle Framework::FindLevelUIElement(std::string_view id) const {
-	if (!level_ || !level_->ui) {
-		return {};
-	}
-	const auto element = level_->uiHandles.find(std::string(id));
-	return element != level_->uiHandles.end() && level_->ui->world.IsValid(element->second)
-		? element->second
-		: UIHandle{};
+	const auto* object = level_ ? level_->objects.Get(level_->legacyUI) : nullptr;
+	const auto* ui = object ? object->GetComponent<UILayoutComponent>() : nullptr;
+	return ui ? ui->FindElement(id) : UIHandle{};
 }
 
 GameObjectWorld* Framework::GetLevelGameObjectWorld() {

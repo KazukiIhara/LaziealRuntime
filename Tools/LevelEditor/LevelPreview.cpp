@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include <imgui.h>
 
@@ -20,19 +21,24 @@ LevelPreview::LevelPreview() {
 
 void LevelPreview::Load(const LevelData& level, const Font2D& font) {
 	world_ = {};
-	ui_.reset();
 	hasWorld3D_ = false;
+	hasUI_ = false;
 	worldError_.clear();
 	uiError_.clear();
 
 	if (!level.worldLayoutPath.empty()) {
 		try {
 			const WorldLayout layout = LoadWorldLayout(level.worldLayoutPath);
-			world_ = CreateGameObjectWorld(layout, level.worldLayoutPath.parent_path(), WorldLayoutMode::Preview);
+			world_ = CreateGameObjectWorld(layout, level.worldLayoutPath.parent_path(), WorldLayoutMode::Preview, &font);
 			hasWorld3D_ = std::ranges::any_of(layout.objects, [](const GameObjectDesc& object) {
 				return std::ranges::any_of(object.components, [](const GameObjectComponentDesc& component) {
 					return std::holds_alternative<ModelRendererDesc>(component) ||
 						std::holds_alternative<PrimitiveRenderer3D>(component);
+				});
+			});
+			hasUI_ = std::ranges::any_of(layout.objects, [](const GameObjectDesc& object) {
+				return std::ranges::any_of(object.components, [](const GameObjectComponentDesc& component) {
+					return std::holds_alternative<UILayout2D>(component);
 				});
 			});
 		} catch (const std::exception& error) {
@@ -42,11 +48,17 @@ void LevelPreview::Load(const LevelData& level, const Font2D& font) {
 	if (!level.uiLayoutPath.empty()) {
 		try {
 			const UILayout2D layout = LoadUILayout2D(level.uiLayoutPath);
-			const std::filesystem::path directory = level.uiLayoutPath.parent_path();
-			ui_ = CreateUIWorld2D(layout, font, [&directory](std::string_view reference) {
-				const std::filesystem::path path(std::u8string(reference.begin(), reference.end()));
-				return Texture((directory / path).lexically_normal(), TextureLoadDesc::Color());
-			});
+			UILayoutComponent ui{ layout, font, level.uiLayoutPath.parent_path() };
+			std::string id = "LevelUI";
+			for (std::size_t suffix = 2u; world_.Find(id); ++suffix) {
+				id = "LevelUI" + std::to_string(suffix);
+			}
+			auto* object = world_.Get(world_.Add(id));
+			if (!object) {
+				throw std::runtime_error("Failed to add GameObject: " + id);
+			}
+			object->SetComponent(std::move(ui));
+			hasUI_ = true;
 		} catch (const std::exception& error) {
 			uiError_ = GetPathText(level.uiLayoutPath.filename()) + ": " + error.what();
 		}
@@ -56,7 +68,7 @@ void LevelPreview::Load(const LevelData& level, const Font2D& font) {
 void LevelPreview::Draw() {
 	ImGui::SeparatorText("Level Preview");
 	EditVector2("Game size", gameSize_, 1.0f, 64.0f, 8192.0f);
-	if (ui_) {
+	if (hasUI_) {
 		ImGui::Checkbox("Test buttons", &testButtons_);
 	}
 	if (hasWorld3D_) {
@@ -90,16 +102,16 @@ void LevelPreview::Draw() {
 		Rect2D{ {}, gameSize_ }.Draw(Vector4{ 0.035f, 0.045f, 0.065f, 1.0f });
 	}
 	world_.Draw2D();
-	if (ui_) {
+	if (hasUI_) {
 		const ImVec2 mouse = ImGui::GetMousePos();
-		ui_->world.Update(
+		world_.UpdateUI(
 			{
 				.cursorPosition = { (mouse.x - origin.x) / scale, (mouse.y - origin.y) / scale },
 				.isCursorPressed = testButtons_ && ImGui::IsMouseDown(ImGuiMouseButton_Left),
 				.isCursorEnabled = testButtons_ && hovered,
 			},
 			gameSize_);
-		ui_->world.Draw();
+		world_.DrawUI();
 	}
 	ImGui::GetWindowDrawList()->AddRect(origin, end, IM_COL32(85, 100, 120, 255));
 }

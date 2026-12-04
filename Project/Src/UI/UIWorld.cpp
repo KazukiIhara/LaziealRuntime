@@ -12,6 +12,8 @@
 #include "LGF/Graphics/Material.h"
 #include "LGF/Graphics/Plane3D.h"
 #include "LGF/Graphics/Sprite.h"
+#include "LGF/Graphics/Transform2D.h"
+#include "LGF/Graphics/Transform3D.h"
 #include "LGF/Graphics/UIPanel3D.h"
 #include "LGF/Input.h"
 #include "LGF/Math/MathUtils.h"
@@ -38,8 +40,8 @@ namespace {
 	}
 
 	Rect2D ResolveScreenRect(const UITransform& transform, const Rect2D& parentRect) {
-		const Vector2 leftTop = parentRect.leftTop + parentRect.size * transform.anchor +
-			transform.position - transform.size * transform.pivot;
+		const Vector2 leftTop = parentRect.leftTop + parentRect.size * transform.parentAnchor +
+			transform.position - transform.size * transform.selfAnchor;
 		return { leftTop, transform.size };
 	}
 
@@ -530,6 +532,10 @@ void UIWorld::Update(const UIWorldInput& input) {
 
 void UIWorld::Update(const UIWorldInput& input, const Vector2& screenSize) {
 	ResolveLayout(screenSize);
+	UpdateInput(input);
+}
+
+void UIWorld::UpdateInput(const UIWorldInput& input, bool isEnabled) {
 	if (!SetSelected(selectedButton_)) {
 		selectedButton_ = {};
 	}
@@ -559,7 +565,7 @@ void UIWorld::Update(const UIWorldInput& input, const Vector2& screenSize) {
 		UIButtonState& state = slot->buttonState;
 		const bool wasHeld = state.isHeld;
 		state.isVisible = slot->resolvedVisible;
-		state.isEnabled = slot->resolvedEnabled;
+		state.isEnabled = isEnabled && slot->resolvedEnabled;
 		state.isHovered = handle == hoveredButton;
 		state.isSelected = handle == selectedButton_;
 
@@ -584,20 +590,28 @@ void UIWorld::Update(const UIWorldInput& input, const Vector2& screenSize) {
 	}
 }
 
-void UIWorld::ResolveLayout(const Vector2& screenSize) {
+void UIWorld::ResolveLayout(const Vector2& screenSize, const Transform2D* owner2D, const Transform3D* owner3D) {
 	resolvedOrder_.clear();
 	const Rect2D screenRect{ {}, screenSize };
+	const Rect2D ownerRect{ owner2D ? owner2D->translation : Vector2{}, screenSize };
 	const Matrix4x4 identity = Math::Identity4x4();
+	const Matrix4x4 ownerMatrix = owner3D
+		? Math::MakeAffineMatrix(owner3D->scale, owner3D->rotation, owner3D->translation)
+		: identity;
 	for (const UIHandle handle : elementOrder_) {
 		const ElementSlot* slot = FindSlot(handle);
 		if (!slot || slot->parent.IsValid()) {
 			continue;
 		}
-		ResolveElement(handle, &screenRect, &identity, true, true, UIWorldOrientation::Fixed);
+		if (slot->type == UIElementType::Canvas) {
+			ResolveElement(handle, &ownerRect, &ownerMatrix, true, true, UIWorldOrientation::Fixed, owner3D);
+		} else {
+			ResolveElement(handle, &screenRect, &identity, true, true, UIWorldOrientation::Fixed);
+		}
 	}
 }
 
-void UIWorld::ResolveElement(UIHandle handle, const Rect2D* parentRect, const Matrix4x4* parentMatrix, bool parentVisible, bool parentEnabled, UIWorldOrientation orientation) {
+void UIWorld::ResolveElement(UIHandle handle, const Rect2D* parentRect, const Matrix4x4* parentMatrix, bool parentVisible, bool parentEnabled, UIWorldOrientation orientation, const Transform3D* owner3D) {
 	ElementSlot* slot = FindSlot(handle);
 	if (!slot) {
 		return;
@@ -614,7 +628,7 @@ void UIWorld::ResolveElement(UIHandle handle, const Rect2D* parentRect, const Ma
 		if (slot->type == UIElementType::Canvas &&
 			std::abs(slot->transform.size.x) <= Math::EPSILON &&
 			std::abs(slot->transform.size.y) <= Math::EPSILON) {
-			slot->resolvedRect = *parentRect;
+			slot->resolvedRect = { parentRect->leftTop + slot->transform.position, parentRect->size };
 		} else {
 			slot->resolvedRect = ResolveScreenRect(slot->transform, *parentRect);
 		}
@@ -623,25 +637,28 @@ void UIWorld::ResolveElement(UIHandle handle, const Rect2D* parentRect, const Ma
 		slot->resolvedRotation = {};
 	} else {
 		Quaternion rotation = slot->transform3D.rotation;
-		if (slot->type == UIElementType::Canvas && camera_) {
-			if (orientation == UIWorldOrientation::Billboard) {
-				rotation = Math::MakeQuaternion({ camera_->pitch, camera_->yaw, 0.0f });
-			} else if (orientation == UIWorldOrientation::BillboardYAxis) {
-				rotation = Math::MakeQuaternion({ 0.0f, camera_->yaw, 0.0f });
+		if (slot->type == UIElementType::Canvas && camera_ && orientation != UIWorldOrientation::Fixed) {
+			const float pitch = orientation == UIWorldOrientation::Billboard ? camera_->pitch : 0.0f;
+			rotation = Math::MakeQuaternion({ pitch, camera_->yaw, 0.0f });
+			// 位置は持ち主に追従し、向きはワールド空間でカメラに合わせる。
+			const Vector3 scale = owner3D ? slot->transform3D.scale * owner3D->scale : slot->transform3D.scale;
+			const Vector3 position = Math::Transform(slot->transform3D.position, *parentMatrix);
+			slot->resolvedNodeMatrix = Math::MakeAffineMatrix(scale, rotation, position);
+			slot->resolvedRotation = rotation;
+		} else {
+			const Matrix4x4 localMatrix = Math::MakeAffineMatrix(slot->transform3D.scale, rotation, slot->transform3D.position);
+			slot->resolvedNodeMatrix = localMatrix * *parentMatrix;
+			if (const ElementSlot* parent = FindSlot(slot->parent)) {
+				slot->resolvedRotation = rotation * parent->resolvedRotation;
+			} else {
+				slot->resolvedRotation = owner3D ? rotation * owner3D->rotation : rotation;
 			}
 		}
-		const Matrix4x4 localMatrix = Math::MakeAffineMatrix(slot->transform3D.scale, rotation, slot->transform3D.position);
-		slot->resolvedNodeMatrix = localMatrix * *parentMatrix;
 		slot->resolvedVisualMatrix = Math::MakeScaleMatrix({
 			slot->transform3D.size.x,
 			slot->transform3D.size.y,
 			1.0f,
 		}) * slot->resolvedNodeMatrix;
-		if (const ElementSlot* parent = FindSlot(slot->parent)) {
-			slot->resolvedRotation = rotation * parent->resolvedRotation;
-		} else {
-			slot->resolvedRotation = rotation;
-		}
 	}
 
 	resolvedOrder_.push_back(handle);

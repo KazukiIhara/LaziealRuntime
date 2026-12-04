@@ -146,6 +146,7 @@ namespace {
 			if (!launchOptions.message.empty()) {
 				status_ = launchOptions.message;
 			}
+			LoadImGuiFont();
 		}
 
 		void Draw() {
@@ -169,14 +170,17 @@ namespace {
 				} else if (document_ == DocumentKind::Level) {
 					DrawLevel(drawPreviewToolbar);
 				} else if (document_ == DocumentKind::World) {
-					isDirty_ |= worldEditor_.Draw(filePath_.parent_path(), [this](bool model) -> std::optional<std::filesystem::path> {
-						const auto path = PickFile(false, model ? FileKind::Model : FileKind::Texture);
-						return path ? std::optional{ RebaseReference(*path, filePath_.parent_path()) } : std::nullopt;
-					}, drawPreviewToolbar);
+					isDirty_ |= worldEditor_.Draw(
+						font_,
+						filePath_.parent_path(),
+						[this](bool model) { return PickAsset(model ? FileKind::Model : FileKind::Texture); },
+						drawPreviewToolbar);
 				} else {
-					isDirty_ |= uiEditor_.Draw(font_, filePath_.parent_path(), [this] {
-						return PickFile(false, FileKind::Texture);
-					}, drawPreviewToolbar);
+					isDirty_ |= uiEditor_.Draw(
+						font_,
+						filePath_.parent_path(),
+						[this] { return PickAsset(FileKind::Texture); },
+						drawPreviewToolbar);
 				}
 			}
 			ImGui::End();
@@ -358,7 +362,7 @@ namespace {
 				} else {
 					WorldLayout savedLayout = CopyWorldLayout(path.parent_path());
 					SaveWorldLayout(path, savedLayout);
-					worldEditor_.GetLayout() = std::move(savedLayout);
+					worldEditor_.SetSavedLayout(std::move(savedLayout));
 				}
 				filePath_ = path;
 				isDirty_ = false;
@@ -373,16 +377,20 @@ namespace {
 		UILayout2D CopyUILayout(const std::filesystem::path& directory) const {
 			UILayout2D layout = uiEditor_.GetLayout();
 			if (filePath_.parent_path() != directory) {
-				for (auto& element : layout.elements) {
-					if (!element.texturePath.empty()) {
-						element.texturePath = GetPathText(RebaseReference(PathFromText(element.texturePath), directory));
-					}
-				}
+				RebaseUITextures(layout, directory);
 			}
 			return layout;
 		}
 
-		WorldLayout CopyWorldLayout(const std::filesystem::path& directory) {
+		void RebaseUITextures(UILayout2D& layout, const std::filesystem::path& directory) const {
+			for (auto& element : layout.elements) {
+				if (!element.texturePath.empty()) {
+					element.texturePath = GetPathText(RebaseReference(PathFromText(element.texturePath), directory));
+				}
+			}
+		}
+
+		WorldLayout CopyWorldLayout(const std::filesystem::path& directory) const {
 			WorldLayout layout = worldEditor_.GetLayout();
 			if (filePath_.parent_path() != directory) {
 				for (auto& object : layout.objects) {
@@ -391,6 +399,8 @@ namespace {
 							model->modelPath = RebaseReference(model->modelPath, directory);
 						} else if (auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
 							sprite->texturePath = RebaseReference(sprite->texturePath, directory);
+						} else if (auto* ui = std::get_if<UILayout2D>(&component)) {
+							RebaseUITextures(*ui, directory);
 						}
 					}
 				}
@@ -409,6 +419,11 @@ namespace {
 			const auto source = ResolveReference(reference);
 			const auto relative = source.lexically_relative(directory);
 			return relative.empty() ? source : relative;
+		}
+
+		std::optional<std::filesystem::path> PickAsset(FileKind kind) {
+			const auto path = PickFile(false, kind);
+			return path ? std::optional{ RebaseReference(*path, filePath_.parent_path()) } : std::nullopt;
 		}
 
 		std::optional<std::filesystem::path> DrawLevelReference(const char* label, std::filesystem::path& reference, bool ui) {
@@ -593,6 +608,21 @@ namespace {
 			if (!status_.empty()) {
 				ImGui::Spacing();
 				ImGui::TextWrapped("%s", status_.c_str());
+			}
+		}
+
+		void LoadImGuiFont() {
+			constexpr const char* fontPath = "Assets/Editor/Fonts/MPLUS1/MPLUS1-Regular.ttf";
+			ImFontConfig config;
+			config.Flags |= ImFontFlags_NoLoadError;
+			ImGuiIO& io = ImGui::GetIO();
+			if (ImFont* font = io.Fonts->AddFontFromFileTTF(fontPath, 16.0f, &config)) {
+				io.FontDefault = font;
+			} else {
+				if (!status_.empty()) {
+					status_ += '\n';
+				}
+				status_ += std::string("Could not load the editor font: ") + fontPath;
 			}
 		}
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "UILayoutEditor.h"
+
 #include <LGF/Graphics/Camera3D.h>
 #include <LGF/Graphics/RenderTargetTexture.h>
 #include <LGF/WorldLayout.h>
@@ -14,8 +16,9 @@ public:
 	using AssetPicker = std::function<std::optional<std::filesystem::path>(bool model)>;
 
 	void Open(LGF::WorldLayout layout);
-	LGF::WorldLayout& GetLayout();
-	bool Draw(const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar);
+	const LGF::WorldLayout& GetLayout() const;
+	void SetSavedLayout(LGF::WorldLayout layout);
+	bool Draw(const LGF::Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar);
 
 private:
 	enum class Operation { Move, Rotate, Scale };
@@ -28,12 +31,14 @@ private:
 	bool IsColliderWorldUsed(std::string_view id, const LGF::GameObjectDesc* ignored = nullptr) const;
 	bool DrawInspector(const AssetPicker& pickAsset);
 	bool DrawAddComponent(LGF::GameObjectDesc& object, const AssetPicker& pickAsset);
-	bool DrawPreview(const std::filesystem::path& directory);
+	bool DrawUILayout(const LGF::Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar);
+	bool DrawPreview(const LGF::Font2D& font, const std::filesystem::path& directory);
 	bool DrawGizmo(const ImVec2& origin, const ImVec2& size, LGF::GameObjectDesc& object);
-	void RebuildPreview(const std::filesystem::path& directory);
+	void RebuildPreview(const LGF::Font2D& font, const std::filesystem::path& directory);
 	void SyncObject(const LGF::GameObjectDesc& description);
 
 	LGF::WorldLayout layout_;
+	UILayoutEditor uiEditor_;
 	LGF::GameObjectWorld preview_;
 	LGF::RenderTargetTexture target_;
 	LGF::Camera3D camera_;
@@ -43,6 +48,7 @@ private:
 	std::optional<std::size_t> selected_;
 	Operation operation_ = Operation::Move;
 	bool show3D_ = true;
+	bool isEditingUI_{};
 	bool rebuildPreview_ = true;
 	std::string previewError_;
 };

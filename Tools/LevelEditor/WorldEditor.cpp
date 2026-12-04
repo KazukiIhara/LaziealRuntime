@@ -250,6 +250,7 @@ void WorldEditor::Open(WorldLayout layout) {
 		}
 	}
 	selected_.reset();
+	isEditingUI_ = false;
 	show3D_ = layout_.objects.empty() || std::ranges::any_of(layout_.objects, [](const auto& object) {
 		return FindComponent<Transform3D>(object) != nullptr;
 	});
@@ -263,11 +264,23 @@ void WorldEditor::Open(WorldLayout layout) {
 	rebuildPreview_ = true;
 }
 
-WorldLayout& WorldEditor::GetLayout() {
+const WorldLayout& WorldEditor::GetLayout() const {
 	return layout_;
 }
 
-bool WorldEditor::Draw(const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {
+void WorldEditor::SetSavedLayout(WorldLayout layout) {
+	layout_ = std::move(layout);
+	if (isEditingUI_) {
+		const auto& object = layout_.objects[*selected_];
+		uiEditor_.SetSavedLayout(*FindComponent<UILayout2D>(object));
+	}
+}
+
+bool WorldEditor::Draw(const Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {
+	if (isEditingUI_) {
+		return DrawUILayout(font, directory, pickAsset, drawPreviewToolbar);
+	}
+
 	bool changed = false;
 	if (ImGui::BeginTable("World layout", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
 		ImGui::TableSetupColumn("Objects", ImGuiTableColumnFlags_WidthFixed, 220.0f);
@@ -284,7 +297,7 @@ bool WorldEditor::Draw(const std::filesystem::path& directory, const AssetPicker
 			ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 		if (ImGui::BeginChild("World preview", {}, ImGuiChildFlags_None, previewFlags)) {
 			drawPreviewToolbar();
-			changed |= DrawPreview(directory);
+			changed |= DrawPreview(font, directory);
 		}
 		ImGui::EndChild();
 		ImGui::TableNextColumn();
@@ -293,6 +306,26 @@ bool WorldEditor::Draw(const std::filesystem::path& directory, const AssetPicker
 		}
 		ImGui::EndChild();
 		ImGui::EndTable();
+	}
+	return changed;
+}
+
+bool WorldEditor::DrawUILayout(const Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {
+	if (ImGui::Button("Back to World")) {
+		isEditingUI_ = false;
+		return false;
+	}
+	auto& object = layout_.objects[*selected_];
+	ImGui::SameLine();
+	ImGui::Text("UI Layout / %s", object.id.c_str());
+	const bool changed = uiEditor_.Draw(
+		font,
+		directory,
+		[&pickAsset] { return pickAsset(false); },
+		drawPreviewToolbar);
+	if (changed) {
+		*FindComponent<UILayout2D>(object) = uiEditor_.GetLayout();
+		rebuildPreview_ = true;
 	}
 	return changed;
 }
@@ -600,6 +633,19 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 		}
 		ImGui::TreePop();
 	}
+	if (const auto* ui = FindComponent<UILayout2D>(object); ui && ImGui::TreeNodeEx("UI Layout", componentFlags)) {
+		if (ImGui::Button("Edit UI")) {
+			uiEditor_.Open(*ui);
+			isEditingUI_ = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Remove UI Layout")) {
+			std::erase_if(object.components, [](const auto& component) { return std::holds_alternative<UILayout2D>(component); });
+			rebuildPreview_ = true;
+			changed = true;
+		}
+		ImGui::TreePop();
+	}
 	if (auto* script = FindComponent<NativeScriptDesc>(object); script && ImGui::TreeNodeEx("NativeScript", componentFlags)) {
 		if (ImGui::BeginCombo("Script ID", script->scriptId.c_str())) {
 			for (const auto& candidate : layout_.scriptIds) {
@@ -718,6 +764,10 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 		show3D_ = false;
 		added = true;
 	}
+	if (ImGui::MenuItem("UI Layout", nullptr, false, !FindComponent<UILayout2D>(object))) {
+		object.components.emplace_back(UILayoutEditor::CreateNewLayout());
+		added = true;
+	}
 	if (ImGui::BeginMenu("NativeScript", !layout_.scriptIds.empty() && !FindComponent<NativeScriptDesc>(object))) {
 		for (const auto& id : layout_.scriptIds) {
 			if (ImGui::MenuItem(id.c_str())) {
@@ -768,20 +818,20 @@ void WorldEditor::SyncObject(const GameObjectDesc& description) {
 	}
 }
 
-void WorldEditor::RebuildPreview(const std::filesystem::path& directory) {
+void WorldEditor::RebuildPreview(const Font2D& font, const std::filesystem::path& directory) {
 	rebuildPreview_ = false;
 	previewError_.clear();
 	try {
-		preview_ = CreateGameObjectWorld(layout_, directory, WorldLayoutMode::Preview);
+		preview_ = CreateGameObjectWorld(layout_, directory, WorldLayoutMode::Preview, &font);
 	} catch (const std::exception& error) {
 		preview_ = {};
 		previewError_ = error.what();
 	}
 }
 
-bool WorldEditor::DrawPreview(const std::filesystem::path& directory) {
+bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& directory) {
 	if (rebuildPreview_) {
-		RebuildPreview(directory);
+		RebuildPreview(font, directory);
 	}
 
 	if (ImGui::RadioButton("3D", show3D_)) {
@@ -870,6 +920,8 @@ bool WorldEditor::DrawPreview(const std::filesystem::path& directory) {
 		Rect2D{ {}, logicalSize }.Draw(Vector4{ 0.035f, 0.045f, 0.065f, 1.0f });
 		preview_.Draw2D();
 	}
+	preview_.UpdateUI({ .isCursorEnabled = false }, logicalSize);
+	preview_.DrawUI();
 	ImGui::GetWindowDrawList()->AddRect(origin, end, IM_COL32(85, 100, 120, 255));
 	return changed;
 }

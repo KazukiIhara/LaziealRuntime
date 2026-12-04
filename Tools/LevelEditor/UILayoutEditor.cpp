@@ -33,9 +33,13 @@ namespace {
 
 }
 
+UILayout2D UILayoutEditor::CreateNewLayout() {
+	return { .elements = { { .id = "Canvas", .type = UIElementType::Canvas } } };
+}
+
 void UILayoutEditor::NewLayout() {
-	Open({});
-	AddElement(UIElementType::Canvas);
+	Open(CreateNewLayout());
+	selectedIndex_ = 0u;
 }
 
 void UILayoutEditor::Open(UILayout2D layout) {
@@ -201,14 +205,15 @@ bool UILayoutEditor::DrawInspector(const std::filesystem::path& directory, const
 
 	changed |= ImGui::Checkbox("Visible", &element.isVisible);
 	changed |= ImGui::Checkbox("Enabled", &element.isEnabled);
-	changed |= EditVector2("Position", element.transform.position);
+	const char* positionLabel = element.type == UIElementType::Canvas ? "Offset" : "Position";
+	changed |= EditVector2(positionLabel, element.transform.position);
 	if (element.type == UIElementType::Image) {
 		changed |= DrawImageSettings(element, directory, pickTexture);
 	} else {
 		changed |= EditVector2("Size", element.transform.size, 1.0f, 0.0f, 8192.0f);
 	}
-	changed |= EditVector2("Anchor", element.transform.anchor, 0.01f, 0.0f, 1.0f);
-	changed |= EditVector2("Pivot", element.transform.pivot, 0.01f, 0.0f, 1.0f);
+	changed |= EditVector2("ParentAnchor", element.transform.parentAnchor, 0.01f, 0.0f, 1.0f);
+	changed |= EditVector2("SelfAnchor", element.transform.selfAnchor, 0.01f, 0.0f, 1.0f);
 	if (element.type == UIElementType::Label || element.type == UIElementType::Button) {
 		changed |= EditText("Text", element.text);
 	}
@@ -261,8 +266,7 @@ bool UILayoutEditor::DrawImageSettings(UILayoutElement2D& element, const std::fi
 	changed |= fitToTexture;
 	if (ImGui::Button("Browse texture...")) {
 		if (const auto path = pickTexture()) {
-			const auto relative = path->lexically_relative(directory);
-			const auto texturePath = GetPathText(relative.empty() ? *path : relative);
+			const auto texturePath = GetPathText(*path);
 			changed |= texturePath != element.texturePath;
 			element.texturePath = texturePath;
 			fitToTexture = true;
@@ -356,9 +360,7 @@ bool UILayoutEditor::DrawPreview(const Font2D& font, const std::filesystem::path
 		if (auto rect = preview_.world.GetScreenRect(handle)) {
 			drawList->PushClipRect(origin, end, true);
 			auto& element = layout_.elements[*selectedIndex_];
-			const bool movable = element.type != UIElementType::Canvas ||
-				element.transform.size.x > 0.0f || element.transform.size.y > 0.0f;
-			if (movable && DrawGizmo(drawList, origin, size, *rect, element)) {
+			if (DrawGizmo(drawList, origin, size, *rect, element)) {
 				// ギズモで動かした座標は、編集中のデータと表示中のUIWorldの両方に反映する。
 				preview_.world.SetTransform(handle, element.transform);
 				preview_.world.Update(input, layout_.size);
@@ -396,12 +398,12 @@ bool UILayoutEditor::DrawGizmo(ImDrawList* drawList, const ImVec2& origin, const
 		0.0f, 0.0f, 0.5f, 0.0f,
 		-1.0f, 1.0f, 0.0f, 1.0f,
 	};
-	const Vector2 center = rect.leftTop + rect.size * 0.5f;
+	const Vector2 selfAnchor = rect.leftTop + rect.size * element.transform.selfAnchor;
 	float matrix[] = {
 		1.0f, 0.0f, 0.0f, 0.0f,
 		0.0f, 1.0f, 0.0f, 0.0f,
 		0.0f, 0.0f, 1.0f, 0.0f,
-		center.x, -center.y, 0.0f, 1.0f,
+		selfAnchor.x, -selfAnchor.y, 0.0f, 1.0f,
 	};
 	ImGuizmo::SetDrawlist(drawList);
 	ImGuizmo::SetRect(origin.x, origin.y, size.x, size.y);
@@ -410,7 +412,7 @@ bool UILayoutEditor::DrawGizmo(ImDrawList* drawList, const ImVec2& origin, const
 	ImGuizmo::PushID(element.id.c_str());
 	const bool moved = ImGuizmo::Manipulate(view, projection, ImGuizmo::TRANSLATE, ImGuizmo::WORLD, matrix);
 	if (moved) {
-		element.transform.position += Vector2{ matrix[12] - center.x, -matrix[13] - center.y };
+		element.transform.position += Vector2{ matrix[12] - selfAnchor.x, -matrix[13] - selfAnchor.y };
 	}
 	ImGuizmo::PopID();
 	return moved;

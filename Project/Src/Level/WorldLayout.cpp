@@ -1,6 +1,8 @@
 #include "LGF/WorldLayout.h"
 
 #include "File/JsonFile.h"
+#include "LevelRuntime.h"
+#include "UI/UILayoutJson.h"
 
 #include <algorithm>
 #include <array>
@@ -11,8 +13,6 @@
 #include <stdexcept>
 #include <unordered_set>
 #include <type_traits>
-
-#include <nlohmann/json.hpp>
 
 using namespace LGF;
 
@@ -129,6 +129,10 @@ namespace {
 				return WritePrimitiveRenderer3D(value);
 			} else if constexpr (std::is_same_v<T, PrimitiveRenderer2D>) {
 				return WritePrimitiveRenderer2D(value);
+			} else if constexpr (std::is_same_v<T, UILayout2D>) {
+				Json layout = Internal::WriteUILayout(value);
+				layout["Type"] = "UILayout";
+				return layout;
 			} else if constexpr (std::is_same_v<T, PointLightComponent>) {
 				return {
 					{ "Type", "PointLight" },
@@ -280,6 +284,9 @@ namespace {
 
 	GameObjectComponentDesc ReadComponent(const Json& value) {
 		const std::string type = value.at("Type").get<std::string>();
+		if (type == "UILayout") {
+			return Internal::ReadUILayout(value);
+		}
 		if (type == "Transform3D") {
 			Transform3D transform{};
 			if (value.contains("Position")) {
@@ -642,9 +649,10 @@ void LGF::SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayo
 	Internal::WriteJsonFile(filePath, root.dump(2));
 }
 
-GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory, WorldLayoutMode mode) {
+GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory, WorldLayoutMode mode, const Font2D* uiFont) {
 	ValidateWorldLayout(layout);
 	GameObjectWorld world;
+	std::optional<Font2D> defaultFont;
 	for (const GameObjectDesc& desc : layout.objects) {
 		GameObject* object = world.Get(world.Add(desc.id, desc.name, desc.isEnabled));
 		if (!object) {
@@ -680,6 +688,16 @@ GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std:
 				object->SetComponent(*primitive);
 			} else if (const auto* primitive2D = std::get_if<PrimitiveRenderer2D>(&component)) {
 				object->SetComponent(*primitive2D);
+			} else if (const auto* ui = std::get_if<UILayout2D>(&component)) {
+				try {
+					if (!uiFont) {
+						defaultFont = Detail::LoadLevelFont();
+						uiFont = &*defaultFont;
+					}
+					object->SetComponent(UILayoutComponent{ *ui, *uiFont, assetDirectory });
+				} catch (const std::exception& error) {
+					throw std::runtime_error("Failed to load the UI layout for " + desc.id + ": " + error.what());
+				}
 			} else if (const auto* light = std::get_if<PointLightComponent>(&component)) {
 				object->SetComponent(*light);
 			} else if (const auto* colliderWorld = std::get_if<ColliderWorldDesc>(&component)) {

@@ -1,6 +1,7 @@
 #include "LGF/UI/UILayout2D.h"
 
 #include "File/JsonFile.h"
+#include "UI/UILayoutJson.h"
 
 #include <cmath>
 #include <fstream>
@@ -9,8 +10,6 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
-
-#include <nlohmann/json.hpp>
 
 using namespace LGF;
 
@@ -82,9 +81,9 @@ namespace {
 			if (element.id.empty() || !indices.emplace(element.id, index).second) {
 				throw std::runtime_error("UI element IDs must be nonempty and unique: " + element.id);
 			}
-			const auto& [position, size, anchor, pivot] = element.transform;
+			const auto& [position, size, parentAnchor, selfAnchor] = element.transform;
 			const auto& [r, g, b, a] = element.color;
-			const float values[]{ position.x, position.y, size.x, size.y, anchor.x, anchor.y, pivot.x, pivot.y, r, g, b, a };
+			const float values[]{ position.x, position.y, size.x, size.y, parentAnchor.x, parentAnchor.y, selfAnchor.x, selfAnchor.y, r, g, b, a };
 			for (const float value : values) {
 				if (!std::isfinite(value)) {
 					throw std::runtime_error("UI element values must be finite: " + element.id);
@@ -129,6 +128,14 @@ namespace {
 		return Json::array({ value.x, value.y });
 	}
 
+	Vector2 ReadAnchor(const Json& element, const char* name, const char* legacyName) {
+		const auto anchor = element.find(name);
+		if (anchor != element.end()) {
+			return ReadVector2(*anchor);
+		}
+		return ReadVector2(element.value(legacyName, WriteVector2({})));
+	}
+
 }
 
 UILayout2D LGF::LoadUILayout2D(const std::filesystem::path& filePath) {
@@ -144,6 +151,10 @@ UILayout2D LGF::LoadUILayout2D(const std::filesystem::path& filePath) {
 	if (!version.is_number_integer() || version != kVersion) {
 		throw std::runtime_error("Unsupported UI layout version.");
 	}
+	return Internal::ReadUILayout(root);
+}
+
+UILayout2D LGF::Internal::ReadUILayout(const Json& root) {
 	UILayout2D layout{ .size = ReadVector2(root.at("Size")) };
 	const Json& elements = root.at("Elements");
 	if (!elements.is_array()) {
@@ -160,8 +171,8 @@ UILayout2D LGF::LoadUILayout2D(const std::filesystem::path& filePath) {
 			.transform = {
 				.position = ReadVector2(value.value("Position", WriteVector2({}))),
 				.size = ReadVector2(value.value("Size", WriteVector2({}))),
-				.anchor = ReadVector2(value.value("Anchor", WriteVector2({}))),
-				.pivot = ReadVector2(value.value("Pivot", WriteVector2({}))),
+				.parentAnchor = ReadAnchor(value, "ParentAnchor", "Anchor"),
+				.selfAnchor = ReadAnchor(value, "SelfAnchor", "Pivot"),
 			},
 			.isVisible = value.value("Visible", true),
 			.isEnabled = value.value("Enabled", true),
@@ -175,16 +186,16 @@ UILayout2D LGF::LoadUILayout2D(const std::filesystem::path& filePath) {
 	return layout;
 }
 
-void LGF::SaveUILayout2D(const std::filesystem::path& filePath, const UILayout2D& layout) {
+Json LGF::Internal::WriteUILayout(const UILayout2D& layout) {
 	GetHierarchy(layout);
 	Json elements = Json::array();
 	for (const auto& element : layout.elements) {
-		const auto& [position, size, anchor, pivot] = element.transform;
+		const auto& [position, size, parentAnchor, selfAnchor] = element.transform;
 		const auto& [r, g, b, a] = element.color;
 		elements.push_back({
 			{ "Id", element.id }, { "Parent", element.parentId }, { "Type", kTypeNames[TypeIndex(element.type)] },
 			{ "Position", WriteVector2(position) }, { "Size", WriteVector2(size) },
-			{ "Anchor", WriteVector2(anchor) }, { "Pivot", WriteVector2(pivot) },
+			{ "ParentAnchor", WriteVector2(parentAnchor) }, { "SelfAnchor", WriteVector2(selfAnchor) },
 			{ "Visible", element.isVisible }, { "Enabled", element.isEnabled },
 			{ "Text", element.text }, { "Texture", element.texturePath }, { "Color", { r, g, b, a } },
 		});
@@ -192,13 +203,22 @@ void LGF::SaveUILayout2D(const std::filesystem::path& filePath, const UILayout2D
 			elements.back()["KeepTextureAspectRatio"] = true;
 		}
 	}
-	const Json root{
-		{ "Type", "UILayout2D" },
-		{ "Version", kVersion },
+	return {
 		{ "Size", WriteVector2(layout.size) },
 		{ "Elements", std::move(elements) },
 	};
+}
+
+void LGF::SaveUILayout2D(const std::filesystem::path& filePath, const UILayout2D& layout) {
+	Json root = Internal::WriteUILayout(layout);
+	root["Type"] = "UILayout2D";
+	root["Version"] = kVersion;
 	Internal::WriteJsonFile(filePath, root.dump(2));
+}
+
+UIHandle UILayoutInstance2D::FindElement(std::string_view id) const {
+	const auto element = handlesById.find(id);
+	return element != handlesById.end() && world.IsValid(element->second) ? element->second : UIHandle{};
 }
 
 UILayoutInstance2D LGF::CreateUIWorld2D(const UILayout2D& layout, const Font2D& font, const std::function<Texture(std::string_view)>& resolveTexture) {
@@ -242,8 +262,10 @@ UILayoutInstance2D LGF::CreateUIWorld2D(const UILayout2D& layout, const Font2D& 
 				break;
 			}
 		}
+		instance.handlesById.emplace(element.id, handle);
 		const auto& children = hierarchy.children[index];
 		pending.insert(pending.end(), children.begin(), children.end());
 	}
 	return instance;
 }
+
