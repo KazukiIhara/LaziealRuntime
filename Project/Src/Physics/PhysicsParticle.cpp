@@ -199,6 +199,60 @@ namespace LGF::Physics {
 		return result;
 	}
 
+	bool PhysicsWorld::TranslateKinematicSphericalShellCap(KinematicObjectHandle handle, PhysicsParticleRenderGroupHandle renderGroup, const Vector3& offset) {
+		KinematicObjectSlot* object = FindKinematicObject(handle);
+		if (!object || !object->options.enabled || !FindParticleRenderGroup(renderGroup) ||
+			!Internal::IsFinite(offset)) {
+			return false;
+		}
+
+		auto* shape = std::get_if<Collision::SphericalShellCap>(&object->shape);
+		if (!shape) {
+			return false;
+		}
+		auto* previousShape = std::get_if<Collision::SphericalShellCap>(&object->previousShape);
+		const Vector3 translatedApex = shape->outerApex + offset;
+		const Vector3 translatedPreviousApex = previousShape ? previousShape->outerApex + offset : translatedApex;
+		if (!Internal::IsFinite(translatedApex) || !Internal::IsFinite(translatedPreviousApex) ||
+			particleCommands_.size() + particleCount_ > settings_.maximumParticleCommandCount) {
+			return false;
+		}
+		if (offset.x == 0.0f && offset.y == 0.0f && offset.z == 0.0f) {
+			return true;
+		}
+
+		const Vector3 axis = Math::Normalize(shape->axis);
+		const Vector3 center = shape->outerApex + axis * shape->outerRadius;
+		GpuPhysicsParticleCommand command{
+			.type = GpuPhysicsParticleCommandType::TranslateInSphericalCap,
+			.vectorValue = offset,
+			.renderGroupIndex = renderGroup.index,
+			.regionSphere = { center.x, center.y, center.z, shape->innerRadius },
+			.regionPlane = { axis.x, axis.y, axis.z, shape->height - shape->outerRadius },
+		};
+
+		// 容量を確保してから命令を追加し、粒子と球殻を同じUpdateで移動する
+		particleCommands_.reserve(particleCommands_.size() + particleCount_);
+		for (uint32_t index = 0u; index < particles_.size(); ++index) {
+			const PhysicsParticleSlot& particle = particles_[index];
+			if (!particle.isOccupied) {
+				continue;
+			}
+			command.index = index;
+			command.generation = particle.generation;
+			particleCommands_.push_back(command);
+		}
+
+		// 前回の形状にも同じ移動量を加えて、持ち替えによる衝突速度を発生させない
+		shape->outerApex = translatedApex;
+		if (previousShape) {
+			previousShape->outerApex = translatedPreviousApex;
+		} else {
+			object->previousShape = *shape;
+		}
+		return true;
+	}
+
 	bool PhysicsWorld::SetParticlePosition(PhysicsParticleHandle handle, const Vector3& position, bool clearVelocity) {
 		return Internal::IsFinite(position) && QueueParticleCommand({
 			.type = GpuPhysicsParticleCommandType::SetPosition,

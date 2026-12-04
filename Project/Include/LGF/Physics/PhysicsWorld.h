@@ -312,6 +312,9 @@ namespace LGF::Physics {
 		bool IsValid(KinematicObjectHandle handle) const;
 		std::size_t GetKinematicObjectCount() const;
 		bool SetKinematicObjectShape(KinematicObjectHandle handle, const KinematicObjectShape& shape);
+
+		// 球殻とその内側にある指定グループの粒子を、移動速度を加えずに平行移動する
+		bool TranslateKinematicSphericalShellCap(KinematicObjectHandle handle, PhysicsParticleRenderGroupHandle renderGroup, const Vector3& offset);
 		bool SetKinematicObjectOptions(KinematicObjectHandle handle, const KinematicObjectOptions& options);
 		bool SetObjectHandle(KinematicObjectHandle handle, ObjectHandle objectHandle);
 		std::optional<KinematicObjectState> GetState(KinematicObjectHandle handle) const;
