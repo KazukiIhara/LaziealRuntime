@@ -68,13 +68,30 @@ namespace {
 				return { .message = "Invalid startup path: " + GetPathText(arguments[index + 1]) };
 			}
 		}
-		std::error_code error;
 		auto& directory = options.dataDirectory;
-		if (!directory.empty() && !std::filesystem::is_directory(directory, error)) {
-			options.message = "Level data directory is unavailable: " + GetPathText(directory);
-			directory.clear();
-		} else if (directory != directory.root_path() && !directory.has_filename()) {
+		if (directory.empty()) {
+			return options;
+		}
+		if (directory != directory.root_path() && !directory.has_filename()) {
 			directory = directory.parent_path();
+		}
+
+		std::error_code error;
+		std::filesystem::create_directories(directory, error);
+		if (error) {
+			options.message = "Could not prepare the level data directory: " + GetPathText(directory) + " (" + error.message() + ")";
+			directory.clear();
+			return options;
+		}
+		for (const auto* name : { "UI", "World" }) {
+			const auto folder = directory / name;
+			std::filesystem::create_directories(folder, error);
+			if (error) {
+				if (!options.message.empty()) {
+					options.message += '\n';
+				}
+				options.message += "Could not prepare the level data directory: " + GetPathText(folder) + " (" + error.message() + ")";
+			}
 		}
 		return options;
 	}

@@ -18,6 +18,8 @@ namespace LGF {
 		std::string text;
 		std::string texturePath;
 		Vector4 color{ 1.0f, 1.0f, 1.0f, 1.0f };
+		/// <summary>エディタでImageのサイズを変更するとき、テクスチャの縦横比を保つ。</summary>
+		bool keepTextureAspectRatio = false;
 	};
 
 	struct UILayout2D {

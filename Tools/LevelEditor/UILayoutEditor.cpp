@@ -3,6 +3,7 @@
 #include "EditorWidgets.h"
 
 #include <LGF/Graphics/Graphics2D.h>
+#include <LGF/Graphics/Texture.h>
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,11 @@ namespace {
 
 	bool CanHaveChildren(UIElementType type) {
 		return type == UIElementType::Canvas || type == UIElementType::Panel;
+	}
+
+	Texture LoadImageTexture(const std::filesystem::path& directory, std::string_view reference) {
+		const auto path = std::filesystem::absolute(directory / PathFromText(reference)).lexically_normal();
+		return Texture(path, TextureLoadDesc::Color());
 	}
 
 }
@@ -196,21 +202,15 @@ bool UILayoutEditor::DrawInspector(const std::filesystem::path& directory, const
 	changed |= ImGui::Checkbox("Visible", &element.isVisible);
 	changed |= ImGui::Checkbox("Enabled", &element.isEnabled);
 	changed |= EditVector2("Position", element.transform.position);
-	changed |= EditVector2("Size", element.transform.size, 1.0f, 0.0f, 8192.0f);
+	if (element.type == UIElementType::Image) {
+		changed |= DrawImageSettings(element, directory, pickTexture);
+	} else {
+		changed |= EditVector2("Size", element.transform.size, 1.0f, 0.0f, 8192.0f);
+	}
 	changed |= EditVector2("Anchor", element.transform.anchor, 0.01f, 0.0f, 1.0f);
 	changed |= EditVector2("Pivot", element.transform.pivot, 0.01f, 0.0f, 1.0f);
 	if (element.type == UIElementType::Label || element.type == UIElementType::Button) {
 		changed |= EditText("Text", element.text);
-	}
-	if (element.type == UIElementType::Image) {
-		changed |= EditText("Texture", element.texturePath);
-		if (ImGui::Button("Browse texture...")) {
-			if (const auto path = pickTexture()) {
-				const auto relative = path->lexically_relative(directory);
-				element.texturePath = GetPathText(relative.empty() ? *path : relative);
-				changed = true;
-			}
-		}
 	}
 	if (element.type != UIElementType::Canvas) {
 		float color[]{ element.color.x, element.color.y, element.color.z, element.color.w };
@@ -236,14 +236,74 @@ bool UILayoutEditor::DrawInspector(const std::filesystem::path& directory, const
 	return changed;
 }
 
+bool UILayoutEditor::DrawImageSettings(UILayoutElement2D& element, const std::filesystem::path& directory, const TexturePicker& pickTexture) {
+	bool changed = ImGui::Checkbox("Lock texture aspect ratio", &element.keepTextureAspectRatio);
+	Vector2 size = element.transform.size;
+	if (EditVector2("Size", size)) {
+		if (element.keepTextureAspectRatio) {
+			if (const auto textureSize = GetTextureSize(directory, element.texturePath)) {
+				// 編集した軸を基準に、もう一方の長さを求める。
+				if (size.x != element.transform.size.x) {
+					size.y = size.x * (textureSize->y / textureSize->x);
+				} else {
+					size.x = size.y * (textureSize->x / textureSize->y);
+				}
+			}
+		}
+		if (std::isfinite(size.x) && std::isfinite(size.y)) {
+			size = { std::max(0.0f, size.x), std::max(0.0f, size.y) };
+			changed |= size != element.transform.size;
+			element.transform.size = size;
+		}
+	}
+
+	bool fitToTexture = EditText("Texture", element.texturePath);
+	changed |= fitToTexture;
+	if (ImGui::Button("Browse texture...")) {
+		if (const auto path = pickTexture()) {
+			const auto relative = path->lexically_relative(directory);
+			const auto texturePath = GetPathText(relative.empty() ? *path : relative);
+			changed |= texturePath != element.texturePath;
+			element.texturePath = texturePath;
+			fitToTexture = true;
+		}
+	}
+	ImGui::BeginDisabled(element.texturePath.empty());
+	fitToTexture |= ImGui::Button("Fit to texture size");
+	ImGui::EndDisabled();
+	if (fitToTexture) {
+		if (const auto textureSize = GetTextureSize(directory, element.texturePath)) {
+			changed |= *textureSize != element.transform.size;
+			element.transform.size = *textureSize;
+		}
+	}
+	return changed;
+}
+
+std::optional<Vector2> UILayoutEditor::GetTextureSize(const std::filesystem::path& directory, std::string_view reference) {
+	if (reference.empty()) {
+		return std::nullopt;
+	}
+	try {
+		const Texture texture = LoadImageTexture(directory, reference);
+		const auto width = texture.GetWidth();
+		const auto height = texture.GetHeight();
+		if (width > 0u && height > 0u) {
+			return Vector2{ static_cast<float>(width), static_cast<float>(height) };
+		}
+	} catch (const std::exception& error) {
+		previewError_ = std::string(reference) + ": " + error.what();
+	}
+	return std::nullopt;
+}
+
 void UILayoutEditor::RebuildPreview(const Font2D& font, const std::filesystem::path& directory) {
 	rebuildPreview_ = false;
 	previewError_.clear();
 	try {
 		preview_ = CreateUIWorld2D(layout_, font, [&](std::string_view reference) {
 			try {
-				const auto path = std::filesystem::absolute(directory / PathFromText(reference)).lexically_normal();
-				return Texture(path, TextureLoadDesc::Color());
+				return LoadImageTexture(directory, reference);
 			} catch (const std::exception& error) {
 				previewError_ = std::string(reference) + ": " + error.what();
 				return Texture{};

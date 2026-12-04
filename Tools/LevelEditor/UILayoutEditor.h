@@ -29,6 +29,8 @@ private:
 	bool DrawElementList();
 	void DrawHierarchy(std::string_view parentId);
 	bool DrawInspector(const std::filesystem::path& directory, const TexturePicker& pickTexture);
+	bool DrawImageSettings(LGF::UILayoutElement2D& element, const std::filesystem::path& directory, const TexturePicker& pickTexture);
+	std::optional<LGF::Vector2> GetTextureSize(const std::filesystem::path& directory, std::string_view reference);
 	void RebuildPreview(const LGF::Font2D& font, const std::filesystem::path& directory);
 	bool DrawPreview(const LGF::Font2D& font, const std::filesystem::path& directory);
 	void DrawSelection(ImDrawList* drawList, const ImVec2& origin, float scale, const LGF::Rect2D& rect) const;

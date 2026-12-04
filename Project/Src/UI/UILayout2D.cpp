@@ -168,6 +168,7 @@ UILayout2D LGF::LoadUILayout2D(const std::filesystem::path& filePath) {
 			.text = value.value("Text", std::string{}),
 			.texturePath = value.value("Texture", std::string{}),
 			.color = value.contains("Color") ? ReadColor(value.at("Color")) : defaultColor,
+			.keepTextureAspectRatio = type == UIElementType::Image && value.value("KeepTextureAspectRatio", false),
 		});
 	}
 	GetHierarchy(layout);
@@ -187,6 +188,9 @@ void LGF::SaveUILayout2D(const std::filesystem::path& filePath, const UILayout2D
 			{ "Visible", element.isVisible }, { "Enabled", element.isEnabled },
 			{ "Text", element.text }, { "Texture", element.texturePath }, { "Color", { r, g, b, a } },
 		});
+		if (element.type == UIElementType::Image && element.keepTextureAspectRatio) {
+			elements.back()["KeepTextureAspectRatio"] = true;
+		}
 	}
 	const Json root{
 		{ "Type", "UILayout2D" },
