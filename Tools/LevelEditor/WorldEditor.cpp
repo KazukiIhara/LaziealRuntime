@@ -21,6 +21,7 @@ using namespace LevelEditorWidgets;
 namespace {
 
 	constexpr Vector2 kRenderSize{ 640.0f, 360.0f };
+	constexpr std::size_t kHistoryLimit = 32u;
 
 	template <class T>
 	auto FindComponent(auto& object) {
@@ -280,27 +281,108 @@ void WorldEditor::Open(WorldLayout layout) {
 	camera_.param.useWindowAspectRatio = false;
 	camera_.param.aspectRatio = kRenderSize.x / kRenderSize.y;
 	rebuildPreview_ = true;
+	ResetHistory();
 }
 
 const WorldLayout& WorldEditor::GetLayout() const {
 	return layout_;
 }
 
-void WorldEditor::SetSavedLayout(WorldLayout layout) {
+void WorldEditor::SetSavedLayout(WorldLayout layout, bool directoryChanged) {
+	CommitHistory();
 	layout_ = std::move(layout);
+	if (directoryChanged) {
+		// 相対アセットパスの基準が変わったため、旧ディレクトリを基準にした履歴を破棄する。
+		ResetHistory();
+	} else {
+		currentHistory_.layout = layout_;
+		savedRevision_ = currentHistory_.revision;
+	}
 	if (isEditingUI_) {
 		const auto& object = layout_.objects[*selected_];
 		uiEditor_.SetSavedLayout(*FindComponent<UILayout2D>(object));
 	}
 }
 
-bool WorldEditor::Draw(const Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {
+void WorldEditor::ResetHistory() {
+	currentHistory_ = { layout_, selected_, 0u };
+	undoHistory_.clear();
+	redoHistory_.clear();
+	nextRevision_ = 1u;
+	savedRevision_ = 0u;
+	hasPendingEdit_ = false;
+}
+
+void WorldEditor::CommitHistory() {
+	if (!hasPendingEdit_) {
+		return;
+	}
+	HistoryState next{ layout_, selected_, nextRevision_ };
+	undoHistory_.push_back(std::move(currentHistory_));
+	if (undoHistory_.size() > kHistoryLimit) {
+		undoHistory_.pop_front();
+	}
+	currentHistory_ = std::move(next);
+	redoHistory_.clear();
+	++nextRevision_;
+	hasPendingEdit_ = false;
+}
+
+bool WorldEditor::IsDirty() const {
+	return hasPendingEdit_ || currentHistory_.revision != savedRevision_;
+}
+
+bool WorldEditor::CanUndo() const {
+	return hasPendingEdit_ || !undoHistory_.empty();
+}
+
+bool WorldEditor::CanRedo() const {
+	return !hasPendingEdit_ && !redoHistory_.empty();
+}
+
+void WorldEditor::Undo() {
+	CommitHistory();
+	RestoreHistory(undoHistory_, redoHistory_);
+}
+
+void WorldEditor::Redo() {
+	if (CanRedo()) {
+		RestoreHistory(redoHistory_, undoHistory_);
+	}
+}
+
+void WorldEditor::RestoreHistory(std::deque<HistoryState>& source, std::deque<HistoryState>& destination) {
+	if (source.empty()) {
+		return;
+	}
+	WorldLayout layout = source.back().layout;
+	currentHistory_.selection = selected_;
+	destination.push_back(std::move(currentHistory_));
+	currentHistory_ = std::move(source.back());
+	source.pop_back();
+	layout_ = std::move(layout);
+	selected_ = currentHistory_.selection;
+	rotationDegrees_.reset();
+	rebuildPreview_ = true;
 	if (isEditingUI_) {
-		return DrawUILayout(font, directory, pickAsset, drawPreviewToolbar);
+		const auto* ui = selected_ ? FindComponent<UILayout2D>(layout_.objects[*selected_]) : nullptr;
+		if (ui) {
+			uiEditor_.Open(*ui);
+		} else {
+			isEditingUI_ = false;
+		}
+	}
+}
+
+void WorldEditor::Draw(const Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {
+	if (!hasPendingEdit_) {
+		currentHistory_.selection = selected_;
 	}
 
 	bool changed = false;
-	if (ImGui::BeginTable("World layout", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+	if (isEditingUI_) {
+		changed = DrawUILayout(font, directory, pickAsset, drawPreviewToolbar);
+	} else if (ImGui::BeginTable("World layout", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
 		ImGui::TableSetupColumn("Objects", ImGuiTableColumnFlags_WidthFixed, 220.0f);
 		ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, 290.0f);
@@ -325,7 +407,10 @@ bool WorldEditor::Draw(const Font2D& font, const std::filesystem::path& director
 		ImGui::EndChild();
 		ImGui::EndTable();
 	}
-	return changed;
+	hasPendingEdit_ |= changed;
+	if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsingAny()) {
+		CommitHistory();
+	}
 }
 
 bool WorldEditor::DrawUILayout(const Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar) {

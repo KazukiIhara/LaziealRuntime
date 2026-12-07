@@ -157,11 +157,12 @@ namespace {
 				if (document_ == DocumentKind::Level) {
 					DrawLevel(drawPreviewToolbar);
 				} else {
-					isDirty_ |= worldEditor_.Draw(
+					worldEditor_.Draw(
 						font_,
 						filePath_.parent_path(),
 						[this](bool model) { return PickAsset(model ? FileKind::Model : FileKind::Texture); },
 						drawPreviewToolbar);
+					isDirty_ = worldEditor_.IsDirty();
 				}
 			}
 			ImGui::End();
@@ -328,7 +329,7 @@ namespace {
 				} else {
 					WorldLayout savedLayout = CopyWorldLayout(path.parent_path());
 					SaveWorldLayout(path, savedLayout);
-					worldEditor_.SetSavedLayout(std::move(savedLayout));
+					worldEditor_.SetSavedLayout(std::move(savedLayout), filePath_.parent_path() != path.parent_path());
 				}
 				filePath_ = path;
 				isDirty_ = false;
@@ -668,6 +669,10 @@ namespace {
 				}
 			}
 			ImGui::SameLine();
+			if (document_ == DocumentKind::World) {
+				DrawHistoryControls();
+				ImGui::SameLine();
+			}
 			const char* untitled = document_ == DocumentKind::Level ? "Untitled level" : "Untitled world layout";
 			const std::string title = filePath_.empty() ? untitled : GetPathText(filePath_);
 			ImGui::Text("%s%s", title.c_str(), isDirty_ ? " *" : "");
@@ -686,6 +691,32 @@ namespace {
 				}
 				ImGui::EndPopup();
 			}
+		}
+
+		void DrawHistoryControls() {
+			const bool isDragging = ImGuizmo::IsUsingAny();
+			bool undoShortcut = false;
+			bool redoShortcut = false;
+			if (!isDragging && !ImGui::IsAnyItemActive()) {
+				undoShortcut = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z);
+				redoShortcut = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y);
+				redoShortcut |= ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z);
+			}
+			const bool canUndo = worldEditor_.CanUndo() && !isDragging;
+			const bool canRedo = worldEditor_.CanRedo() && !isDragging;
+			ImGui::BeginDisabled(!canUndo);
+			const bool undo = ImGui::Button("Undo");
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			ImGui::BeginDisabled(!canRedo);
+			const bool redo = ImGui::Button("Redo");
+			ImGui::EndDisabled();
+			if (canUndo && (undo || undoShortcut)) {
+				worldEditor_.Undo();
+			} else if (canRedo && (redo || redoShortcut)) {
+				worldEditor_.Redo();
+			}
+			isDirty_ = worldEditor_.IsDirty();
 		}
 
 		DocumentKind document_ = DocumentKind::World;
