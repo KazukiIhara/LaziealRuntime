@@ -27,9 +27,9 @@ namespace LGF {
 		std::vector<LevelObject2D> objects;
 	};
 
-	/// <summary>ワールドの配置ファイルを参照するレベルデータ。相対パスはこのファイルの場所が基準。</summary>
+	/// <summary>ワールドの配置ファイルを順に参照するレベルデータ。相対パスはこのファイルの場所が基準。</summary>
 	struct LevelData {
-		std::filesystem::path worldLayoutPath;
+		std::vector<std::filesystem::path> worldLayoutPaths;
 	};
 
 	struct LevelIoResult {

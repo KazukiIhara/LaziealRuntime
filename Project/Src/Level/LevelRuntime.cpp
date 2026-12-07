@@ -21,10 +21,6 @@ namespace {
 		return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 	}
 
-	std::filesystem::path ResolveReference(const std::filesystem::path& reference, const std::filesystem::path& directory) {
-		return reference.empty() ? std::filesystem::path{} : (directory / reference).lexically_normal();
-	}
-
 }
 
 std::filesystem::path LGF::Detail::ResolveLevelPath(const std::filesystem::path& fileName) {
@@ -57,14 +53,11 @@ LevelIoResult Framework::SetLevelData(const std::filesystem::path& fileName) {
 		}
 		const std::filesystem::path directory = filePath.parent_path();
 		LevelData& data = nextLevel->data;
-		data.worldLayoutPath = ResolveReference(data.worldLayoutPath, directory);
-		if (!data.worldLayoutPath.empty() && !std::filesystem::is_regular_file(data.worldLayoutPath)) {
-			return { .message = "World layout file was not found: " + GetPathText(data.worldLayoutPath) };
+		for (auto& worldPath : data.worldLayoutPaths) {
+			worldPath = (directory / worldPath).lexically_normal();
 		}
-		if (!data.worldLayoutPath.empty()) {
-			const WorldLayout layout = LoadWorldLayout(data.worldLayoutPath);
-			nextLevel->objects = CreateGameObjectWorld(layout, data.worldLayoutPath.parent_path());
-		}
+		const WorldLayout layout = LoadWorldLayouts(data.worldLayoutPaths);
+		nextLevel->objects = CreateGameObjectWorld(layout, {});
 		nextLevel->objects.UpdateUI({ .isCursorEnabled = false });
 		level_ = std::move(nextLevel);
 		return { .succeeded = true };
@@ -78,6 +71,21 @@ void Framework::ClearLevelData() {
 		throw std::logic_error("Clear the level after updating NativeScripts.");
 	}
 	level_.reset();
+}
+
+LevelIoResult Framework::ResetLevelWorld(std::size_t index) {
+	if (!level_ || index >= level_->data.worldLayoutPaths.size() || level_->objects.IsUpdatingNativeScripts()) {
+		return { .message = "Cannot reset the selected World." };
+	}
+	const auto& path = level_->data.worldLayoutPaths[index];
+	try {
+		const auto layout = LoadWorldLayout(path);
+		level_->objects.ReplaceWorld(index, CreateGameObjectWorld(layout, path.parent_path()));
+		level_->objects.SyncColliders();
+		return { .succeeded = true };
+	} catch (const std::exception& error) {
+		return { .message = GetPathText(path) + ": " + error.what() };
+	}
 }
 
 const LevelData* Framework::GetLevelData() const {

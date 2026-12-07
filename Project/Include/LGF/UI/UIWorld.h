@@ -297,6 +297,7 @@ namespace LGF {
 	private:
 		friend class GameObjectWorld;
 		void UpdateInput(const UIWorldInput& input, bool isEnabled = true);
+		void SuspendInput(const UIWorldInput& input, bool isEnabled);
 		UIHandle AddElement(UIElementType type, UICanvasSpace space, const UIElementDesc& desc);
 		ElementSlot* FindSlot(UIHandle handle);
 		const ElementSlot* FindSlot(UIHandle handle) const;

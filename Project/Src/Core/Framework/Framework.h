@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -36,6 +37,7 @@ namespace LGF {
 		bool Update();
 		bool Finalize();
 		LevelIoResult SetLevelData(const std::filesystem::path& fileName);
+		LevelIoResult ResetLevelWorld(std::size_t index);
 		void ClearLevelData();
 		const LevelData* GetLevelData() const;
 		GameObjectWorld* GetLevelGameObjectWorld();

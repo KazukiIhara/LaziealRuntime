@@ -49,15 +49,19 @@ namespace LGF {
 		std::string name;
 		bool isEnabled = true;
 		std::vector<GameObjectComponentDesc> components;
+		std::size_t worldIndex{};
 	};
 
 	struct WorldLayout {
 		std::vector<GameObjectDesc> objects;
 		/// <summary>World EditorでNativeScriptの割り当て候補として使うID。</summary>
 		std::vector<std::string> scriptIds;
+		std::size_t worldCount = 1u;
 	};
 
 	WorldLayout LoadWorldLayout(const std::filesystem::path& filePath);
+	/// <summary>複数の配置を指定順にまとめる。アセットパスはそれぞれのファイルを基準に解決する。</summary>
+	WorldLayout LoadWorldLayouts(const std::vector<std::filesystem::path>& filePaths);
 	void SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayout& layout);
 
 	/// <summary>配置からWorldを作る。アセットの相対パスはassetDirectoryを基準に解決する。</summary>

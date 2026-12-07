@@ -20,6 +20,7 @@ namespace {
 
 	using Json = nlohmann::json;
 	constexpr int kLevelVersion = 1;
+	constexpr int kLevelDataVersion = 2;
 
 	LevelIoResult MakeError(const std::filesystem::path& filePath, const char* message) {
 		const std::u8string pathText = filePath.u8string();
@@ -174,16 +175,29 @@ LevelIoResult LGF::LoadLevelData(const std::filesystem::path& filePath, LevelDat
 			return MakeError(filePath, "Expected a Level document.");
 		}
 		const Json& version = root.at("Version");
-		if (!version.is_number_integer() || version != kLevelVersion) {
+		if (!version.is_number_integer() || (version != 1 && version != kLevelDataVersion)) {
 			return MakeError(filePath, "Unsupported level data version.");
 		}
 		if (!root.value("UI", std::string{}).empty()) {
 			return MakeError(filePath, "Move the UI layout into a UILayout component in the World document.");
 		}
-		const std::string worldPath = root.value("World", std::string{});
-		level = LevelData{
-			.worldLayoutPath = std::filesystem::path(std::u8string(worldPath.begin(), worldPath.end())),
-		};
+		LevelData loaded;
+		if (root.contains("Worlds")) {
+			const auto& worlds = root.at("Worlds");
+			if (!worlds.is_array()) {
+				return MakeError(filePath, "Worlds must be an array of paths.");
+			}
+			for (const auto& world : worlds) {
+				const auto path = world.get<std::string>();
+				if (path.empty()) {
+					return MakeError(filePath, "Worlds must not contain empty paths.");
+				}
+				loaded.worldLayoutPaths.emplace_back(std::u8string(path.begin(), path.end()));
+			}
+		} else if (const auto path = root.value("World", std::string{}); !path.empty()) {
+			loaded.worldLayoutPaths.emplace_back(std::u8string(path.begin(), path.end()));
+		}
+		level = std::move(loaded);
 		return LevelIoResult{ .succeeded = true };
 	} catch (const std::exception& error) {
 		return MakeError(filePath, error.what());
@@ -192,14 +206,18 @@ LevelIoResult LGF::LoadLevelData(const std::filesystem::path& filePath, LevelDat
 
 LevelIoResult LGF::SaveLevelData(const std::filesystem::path& filePath, const LevelData& level) {
 	try {
-		const auto writePath = [](const std::filesystem::path& path) {
+		Json worlds = Json::array();
+		for (const auto& path : level.worldLayoutPaths) {
+			if (path.empty()) {
+				return MakeError(filePath, "Worlds must not contain empty paths.");
+			}
 			const auto text = path.generic_u8string();
-			return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-		};
+			worlds.emplace_back(std::string(reinterpret_cast<const char*>(text.data()), text.size()));
+		}
 		const Json root{
 			{ "Type", "Level" },
-			{ "Version", kLevelVersion },
-			{ "World", writePath(level.worldLayoutPath) },
+			{ "Version", kLevelDataVersion },
+			{ "Worlds", std::move(worlds) },
 		};
 		Internal::WriteJsonFile(filePath, root.dump(2));
 		return LevelIoResult{ .succeeded = true };

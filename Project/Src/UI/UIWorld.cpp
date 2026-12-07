@@ -535,6 +535,23 @@ void UIWorld::Update(const UIWorldInput& input, const Vector2& screenSize) {
 	UpdateInput(input);
 }
 
+void UIWorld::SuspendInput(const UIWorldInput& input, bool isEnabled) {
+	cursorCapturedButton_ = {};
+	navigationCapturedButton_ = {};
+	wasCursorPressed_ = input.isCursorPressed;
+	wasNavigationPressed_ = input.isNavigationPressed;
+	for (const auto handle : resolvedOrder_) {
+		auto* slot = FindSlot(handle);
+		if (slot && IsButton(*slot)) {
+			slot->buttonState = {
+				.isVisible = slot->resolvedVisible,
+				.isEnabled = isEnabled && slot->resolvedEnabled,
+				.isSelected = handle == selectedButton_,
+			};
+		}
+	}
+}
+
 void UIWorld::UpdateInput(const UIWorldInput& input, bool isEnabled) {
 	if (!SetSelected(selectedButton_)) {
 		selectedButton_ = {};

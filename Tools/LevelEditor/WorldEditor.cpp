@@ -877,7 +877,7 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 	if (ImGui::RadioButton("Both", previewMode_ == PreviewMode::Both)) {
 		previewMode_ = PreviewMode::Both;
 	}
-	ImGui::SameLine();
+	ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 3.0f);
 	if (ImGui::RadioButton("Move", operation_ == Operation::Move)) {
 		operation_ = Operation::Move;
 	}

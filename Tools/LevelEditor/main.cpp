@@ -17,6 +17,7 @@
 #include "LevelPreview.h"
 #include "WorldEditor.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -114,7 +116,7 @@ namespace {
 			throw std::runtime_error("Unknown document Type: " + type);
 		}
 		// Typeの追加前に作られた配置も開けるようにする。
-		if (root.contains("World") || root.contains("UI")) {
+		if (root.contains("Worlds") || root.contains("World") || root.contains("UI")) {
 			return DocumentKind::Level;
 		}
 		if (root.contains("Objects")) {
@@ -172,10 +174,16 @@ namespace {
 	private:
 		enum class DocumentAction { NewLevel, NewWorld, Open };
 		enum class FileKind { Document, Model, Texture };
+		struct WorldPreviewSettings {
+			bool isVisible = true;
+			bool isPaused{};
+		};
 
 		void NewLevel() {
 			document_ = DocumentKind::Level;
 			level_ = {};
+			worldPreviewSettings_.clear();
+			isLevelPreviewPaused_ = false;
 			filePath_.clear();
 			isDirty_ = false;
 			rebuildLevelPreview_ = true;
@@ -291,6 +299,8 @@ namespace {
 						status_ = result.message;
 						return;
 					}
+					worldPreviewSettings_.clear();
+					isLevelPreviewPaused_ = false;
 					rebuildLevelPreview_ = true;
 				} else {
 					worldEditor_.Open(LoadWorldLayout(path));
@@ -307,15 +317,13 @@ namespace {
 		bool Save(const std::filesystem::path& path) {
 			try {
 				if (document_ == DocumentKind::Level) {
-					const LevelData savedLevel{
-						.worldLayoutPath = RebaseReference(level_.worldLayoutPath, path.parent_path()),
-					};
+					LevelData savedLevel = CopyLevel(path.parent_path());
 					const auto result = SaveLevelData(path, savedLevel);
 					if (!result) {
 						status_ = result.message;
 						return false;
 					}
-					level_ = savedLevel;
+					level_ = std::move(savedLevel);
 					rebuildLevelPreview_ = true;
 				} else {
 					WorldLayout savedLayout = CopyWorldLayout(path.parent_path());
@@ -330,6 +338,14 @@ namespace {
 				status_ = error.what();
 				return false;
 			}
+		}
+
+		LevelData CopyLevel(const std::filesystem::path& directory) const {
+			LevelData level;
+			for (const auto& path : level_.worldLayoutPaths) {
+				level.worldLayoutPaths.push_back(RebaseReference(path, directory));
+			}
+			return level;
 		}
 
 		void RebaseUITextures(UILayout2D& layout, const std::filesystem::path& directory) const {
@@ -367,6 +383,9 @@ namespace {
 				return {};
 			}
 			const auto source = ResolveReference(reference);
+			if (directory.empty()) {
+				return source;
+			}
 			const auto relative = source.lexically_relative(directory);
 			return relative.empty() ? source : relative;
 		}
@@ -376,34 +395,68 @@ namespace {
 			return path ? std::optional{ RebaseReference(*path, filePath_.parent_path()) } : std::nullopt;
 		}
 
-		std::optional<std::filesystem::path> DrawWorldReference() {
-			auto& reference = level_.worldLayoutPath;
-			const std::string displayedPath = reference.empty() ? "(none)" : GetPathText(reference);
-			ImGui::TextWrapped("World layout: %s", displayedPath.c_str());
-			if (ImGui::Button("Choose...")) {
+		std::optional<std::filesystem::path> DrawWorldReferences(std::optional<std::size_t>& resetWorld) {
+			auto& references = level_.worldLayoutPaths;
+			if (ImGui::Button("Add World...")) {
 				if (const auto path = PickFile(false, FileKind::Document, true)) {
 					try {
 						LoadWorldLayout(*path);
-						reference = RebaseReference(*path, filePath_.parent_path());
-						isDirty_ = true;
-						rebuildLevelPreview_ = true;
-						status_.clear();
+						const auto reference = RebaseReference(*path, filePath_.parent_path());
+						if (std::ranges::find(references, reference) == references.end()) {
+							references.push_back(reference);
+							isDirty_ = true;
+							rebuildLevelPreview_ = true;
+							status_.clear();
+						} else {
+							status_ = "This World is already in the level.";
+						}
 					} catch (const std::exception& error) {
 						status_ = GetPathText(*path) + ": " + error.what();
 					}
 				}
 			}
-			ImGui::SameLine();
-			ImGui::BeginDisabled(reference.empty());
-			const bool openReference = ImGui::Button("Open in World Edit");
-			ImGui::SameLine();
-			if (ImGui::Button("Clear")) {
-				reference.clear();
+			for (std::size_t index = 0u; index < references.size(); ++index) {
+				ImGui::PushID(static_cast<int>(index));
+				ImGui::TextWrapped("%s", GetPathText(references[index]).c_str());
+				const auto path = ResolveReference(references[index]);
+				auto& settings = worldPreviewSettings_[path];
+				ImGui::Checkbox("Visible", &settings.isVisible);
+				ImGui::SameLine();
+				ImGui::Checkbox("Paused", &settings.isPaused);
+				ImGui::SameLine();
+				if (ImGui::Button("Reset World")) {
+					resetWorld = index;
+				}
+				const bool open = ImGui::Button("Open in World Edit");
+				ImGui::BeginDisabled(index == 0u);
+				const bool moveUp = ImGui::Button("Up");
+				ImGui::EndDisabled();
+				ImGui::SameLine();
+				ImGui::BeginDisabled(index + 1u == references.size());
+				const bool moveDown = ImGui::Button("Down");
+				ImGui::EndDisabled();
+				ImGui::SameLine();
+				const bool remove = ImGui::Button("Remove");
+				ImGui::Separator();
+				ImGui::PopID();
+				if (open) {
+					return path;
+				}
+				if (remove) {
+					worldPreviewSettings_.erase(path);
+					references.erase(references.begin() + static_cast<std::ptrdiff_t>(index));
+				} else if (moveUp) {
+					std::swap(references[index], references[index - 1u]);
+				} else if (moveDown) {
+					std::swap(references[index], references[index + 1u]);
+				} else {
+					continue;
+				}
 				isDirty_ = true;
 				rebuildLevelPreview_ = true;
+				break;
 			}
-			ImGui::EndDisabled();
-			return openReference ? std::optional{ ResolveReference(reference) } : std::nullopt;
+			return std::nullopt;
 		}
 
 		bool DrawPlayControls() {
@@ -469,8 +522,9 @@ namespace {
 		void SavePlayPreview(const std::filesystem::path& path) {
 			// World単体の再生用に、編集中の内容を参照する一時レベルを作る。
 			const auto directory = path.parent_path();
-			const LevelData level{ .worldLayoutPath = "World.json" };
-			SaveWorldLayout(directory / level.worldLayoutPath, CopyWorldLayout(directory));
+			const std::filesystem::path worldPath = "World.json";
+			const LevelData level{ .worldLayoutPaths = { worldPath } };
+			SaveWorldLayout(directory / worldPath, CopyWorldLayout(directory));
 			const auto result = SaveLevelData(path, level);
 			if (!result) {
 				throw std::runtime_error(result.message);
@@ -479,17 +533,18 @@ namespace {
 
 		void DrawLevel(const std::function<void()>& drawPreviewToolbar) {
 			std::optional<std::filesystem::path> openReference;
+			std::optional<std::size_t> resetWorld;
 			if (ImGui::BeginTable("Level preview", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
 				ImGui::TableSetupColumn("References", ImGuiTableColumnFlags_WidthFixed, 305.0f);
 				ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
 				ImGui::TableNextColumn();
 				if (ImGui::BeginChild("References")) {
-					ImGui::SeparatorText("Level references");
-					openReference = DrawWorldReference();
-					ImGui::Spacing();
-					if (ImGui::Button("Reload preview")) {
+					ImGui::Checkbox("Pause Level", &isLevelPreviewPaused_);
+					if (ImGui::Button("Reset Level")) {
 						rebuildLevelPreview_ = true;
 					}
+					ImGui::SeparatorText("Worlds");
+					openReference = DrawWorldReferences(resetWorld);
 				}
 				ImGui::EndChild();
 				ImGui::TableNextColumn();
@@ -498,12 +553,19 @@ namespace {
 				if (ImGui::BeginChild("Combined preview", {}, ImGuiChildFlags_None, previewFlags)) {
 					drawPreviewToolbar();
 					if (rebuildLevelPreview_) {
-						levelPreview_.Load(
-							{
-								.worldLayoutPath = level_.worldLayoutPath.empty() ? std::filesystem::path{} : ResolveReference(level_.worldLayoutPath),
-							},
-							font_);
+						levelPreview_.Load(CopyLevel({}), font_);
 						rebuildLevelPreview_ = false;
+					} else if (resetWorld) {
+						levelPreview_.ResetWorld(*resetWorld, ResolveReference(level_.worldLayoutPaths[*resetWorld]), font_);
+					}
+					auto& previewWorld = levelPreview_.GetWorld();
+					previewWorld.SetPaused(isLevelPreviewPaused_);
+					for (std::size_t index = 0u; index < level_.worldLayoutPaths.size(); ++index) {
+						const auto path = ResolveReference(level_.worldLayoutPaths[index]);
+						if (const auto settings = worldPreviewSettings_.find(path); settings != worldPreviewSettings_.end()) {
+							previewWorld.SetWorldVisible(index, settings->second.isVisible);
+							previewWorld.SetWorldPaused(index, settings->second.isPaused);
+						}
 					}
 					levelPreview_.Draw();
 				}
@@ -629,6 +691,7 @@ namespace {
 		DocumentKind document_ = DocumentKind::World;
 		LevelData level_;
 		LevelPreview levelPreview_;
+		std::map<std::filesystem::path, WorldPreviewSettings> worldPreviewSettings_;
 		WorldEditor worldEditor_;
 		Font2D font_;
 		std::filesystem::path dataDirectory_;
@@ -641,6 +704,7 @@ namespace {
 		std::filesystem::path pendingReference_;
 		bool isDirty_{};
 		bool rebuildLevelPreview_ = true;
+		bool isLevelPreviewPaused_{};
 	};
 
 }

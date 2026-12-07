@@ -191,10 +191,11 @@ namespace LGF {
 	class GameObjectWorld {
 	public:
 		GameObjectWorld() = default;
+		explicit GameObjectWorld(std::size_t worldCount);
 		GameObjectWorld(GameObjectWorld&&) noexcept = default;
 		GameObjectWorld& operator=(GameObjectWorld&&) noexcept = default;
 
-		ObjectHandle Add(std::string id, std::string name = {}, bool enabled = true);
+		ObjectHandle Add(std::string id, std::string name = {}, bool enabled = true, std::optional<std::size_t> worldIndex = {});
 		bool Remove(ObjectHandle handle);
 		GameObject* Find(std::string_view id);
 		const GameObject* Find(std::string_view id) const;
@@ -202,6 +203,14 @@ namespace LGF {
 		GameObject* Get(ObjectHandle handle);
 		const GameObject* Get(ObjectHandle handle) const;
 		std::size_t GetObjectCount() const;
+		std::size_t GetWorldCount() const;
+		bool SetWorldVisible(std::size_t index, bool visible);
+		bool IsWorldVisible(std::size_t index) const;
+		bool SetWorldPaused(std::size_t index, bool paused);
+		bool IsWorldPaused(std::size_t index) const;
+		void SetPaused(bool paused);
+		bool IsPaused() const;
+		void ReplaceWorld(std::size_t index, GameObjectWorld replacement);
 
 		const Collision::ColliderWorld* GetColliderWorld(std::string_view objectId) const;
 		/// <summary>Transformの変更を、衝突イベントを更新せずコライダーに反映する。</summary>
@@ -242,10 +251,18 @@ namespace LGF {
 		struct Slot {
 			std::unique_ptr<GameObject> object;
 			uint32_t generation{};
+			std::size_t worldIndex{};
 			std::optional<ColliderBinding> collider;
 			std::optional<ColliderBinding> collider2D;
 		};
 
+		struct WorldState {
+			bool isVisible = true;
+			bool isPaused{};
+		};
+
+		void InsertDrawOrder(uint32_t slotIndex);
+		bool CanUpdate(const Slot& slot) const;
 		static void RemoveCollider(std::optional<ColliderBinding>& binding);
 		template <class Collider, class Transform>
 		void SyncCollider(std::optional<ColliderBinding>& binding, ObjectHandle handle,
@@ -257,9 +274,13 @@ namespace LGF {
 
 		std::vector<Slot> slots_;
 		std::vector<uint32_t> freeSlots_;
+		std::vector<uint32_t> drawOrder_;
+		std::vector<WorldState> worlds_{ 1u };
 		std::map<std::string, ObjectHandle, std::less<>> handles_;
 		std::vector<ObjectHandle> pendingRemovals_;
+		std::size_t currentWorldIndex_{};
 		bool isUpdatingNativeScripts_{};
+		bool isPaused_{};
 	};
 
 }

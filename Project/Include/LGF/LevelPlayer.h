@@ -21,6 +21,13 @@ namespace LGF {
 		bool ChangeLevel(const std::filesystem::path& fileName);
 		/// <summary>現在のレベルの再読み込みを予約する。</summary>
 		bool Reload();
+		/// <summary>現在のLevelを読み込み直し、各Worldを初期状態に戻す。</summary>
+		bool ResetLevel();
+		/// <summary>Worlds内のインデックスで指定したWorldの再読み込みを予約する。</summary>
+		bool ResetWorld(std::size_t index);
+		bool SetWorldVisible(std::size_t index, bool visible);
+		bool SetWorldPaused(std::size_t index, bool paused);
+		void SetLevelPaused(bool paused);
 		/// <summary>直近のレベル読み込み結果を取得する。切り替えを予約できなかった場合はそのエラーを返す。</summary>
 		const LevelIoResult& GetLoadResult() const;
 

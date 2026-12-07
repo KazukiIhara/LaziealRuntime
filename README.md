@@ -94,8 +94,24 @@ if (result) {
 
 ## レベルデータ
 
-`LevelData` のJSONは、`Type: "Level"`、`Version`、ワールド配置へのパス `World` を持ちます。
-相対パスはこのJSONがあるフォルダが基準です。配置を使わない場合は空文字列にできます。
+`LevelData` のJSONは、`Type: "Level"`、`Version`、ワールド配置のパスを並べた `Worlds` を持ちます。
+相対パスはこのJSONがあるフォルダが基準です。旧形式の `World` 文字列も読み込めます。
+
+```json
+{
+  "Type": "Level",
+  "Version": 2,
+  "Worlds": ["World/Stage1.world.json", "World/CommonHUD.world.json"]
+}
+```
+
+複数の配置をリスト順に一つの `GameObjectWorld` に追加します。2D描画と画面UIは後ろのWorldほど手前に重なります。
+GameObjectのIDは同じLevel内で一意にしてください。画像やモデルの相対パスは、それぞれのWorld JSONが基準です。
+
+`LevelPlayer` では `SetWorldVisible(index, visible)` で描画を切り替え、`SetWorldPaused(index, paused)` と
+`SetLevelPaused(paused)` でNativeScript・衝突判定・UI入力の更新を一時停止できます。インデックスは `Worlds` の0始まりです。
+`ResetWorld(index)` は対象Worldを、`ResetLevel()` は現在のLevel全体を次回の更新時に読み込み直します。
+再読み込みしたWorldのGameObjectやUIのハンドルは取得し直してください。
 
 ```cpp
 const auto result = LGF::SetLevelData("Level1.json");

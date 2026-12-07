@@ -131,9 +131,14 @@ void GameObject::SetEnabled(bool enabled) {
 	isEnabled_ = enabled;
 }
 
-ObjectHandle GameObjectWorld::Add(std::string id, std::string name, bool enabled) {
+GameObjectWorld::GameObjectWorld(std::size_t worldCount) :
+	worlds_(std::max<std::size_t>(1u, worldCount)) {
+}
+
+ObjectHandle GameObjectWorld::Add(std::string id, std::string name, bool enabled, std::optional<std::size_t> worldIndex) {
+	const std::size_t index = worldIndex.value_or(currentWorldIndex_);
 	const bool append = freeSlots_.empty();
-	if (id.empty() || handles_.contains(id) || (append && slots_.size() >= ObjectHandle::InvalidIndex)) {
+	if (index >= worlds_.size() || id.empty() || handles_.contains(id) || (append && slots_.size() >= ObjectHandle::InvalidIndex)) {
 		return {};
 	}
 
@@ -151,19 +156,34 @@ ObjectHandle GameObjectWorld::Add(std::string id, std::string name, bool enabled
 		return {};
 	}
 
-	Slot slot{ std::move(object), handle.generation };
+	Slot slot{ std::move(object), handle.generation, index };
+	try {
+		drawOrder_.push_back(handle.index);
+	} catch (...) {
+		handles_.erase(entry);
+		throw;
+	}
 	if (append) {
 		try {
 			slots_.push_back(std::move(slot));
 		} catch (...) {
 			handles_.erase(entry);
+			drawOrder_.pop_back();
 			throw;
 		}
 	} else {
 		slots_[handle.index] = std::move(slot);
 		freeSlots_.pop_back();
 	}
+	drawOrder_.pop_back();
+	InsertDrawOrder(handle.index);
 	return handle;
+}
+
+void GameObjectWorld::InsertDrawOrder(uint32_t slotIndex) {
+	const auto position = std::upper_bound(drawOrder_.begin(), drawOrder_.end(), slots_[slotIndex].worldIndex,
+		[this](std::size_t worldIndex, uint32_t index) { return worldIndex < slots_[index].worldIndex; });
+	drawOrder_.insert(position, slotIndex);
 }
 
 bool GameObjectWorld::Remove(ObjectHandle handle) {
@@ -178,6 +198,7 @@ bool GameObjectWorld::Remove(ObjectHandle handle) {
 		return true;
 	}
 	freeSlots_.push_back(handle.index);
+	std::erase(drawOrder_, handle.index);
 	handles_.erase(object->GetId());
 	Slot& slot = slots_[handle.index];
 	RemoveCollider(slot.collider);
@@ -213,6 +234,98 @@ const GameObject* GameObjectWorld::Get(ObjectHandle handle) const {
 
 std::size_t GameObjectWorld::GetObjectCount() const {
 	return handles_.size();
+}
+
+std::size_t GameObjectWorld::GetWorldCount() const {
+	return worlds_.size();
+}
+
+bool GameObjectWorld::SetWorldVisible(std::size_t index, bool visible) {
+	if (index >= worlds_.size()) {
+		return false;
+	}
+	worlds_[index].isVisible = visible;
+	return true;
+}
+
+bool GameObjectWorld::IsWorldVisible(std::size_t index) const {
+	return index < worlds_.size() && worlds_[index].isVisible;
+}
+
+bool GameObjectWorld::SetWorldPaused(std::size_t index, bool paused) {
+	if (index >= worlds_.size()) {
+		return false;
+	}
+	worlds_[index].isPaused = paused;
+	return true;
+}
+
+bool GameObjectWorld::IsWorldPaused(std::size_t index) const {
+	return index < worlds_.size() && worlds_[index].isPaused;
+}
+
+void GameObjectWorld::SetPaused(bool paused) {
+	isPaused_ = paused;
+}
+
+bool GameObjectWorld::IsPaused() const {
+	return isPaused_;
+}
+
+bool GameObjectWorld::CanUpdate(const Slot& slot) const {
+	return !isPaused_ && !worlds_[slot.worldIndex].isPaused;
+}
+
+void GameObjectWorld::ReplaceWorld(std::size_t index, GameObjectWorld replacement) {
+	if (index >= worlds_.size() || isUpdatingNativeScripts_ || replacement.worlds_.size() != 1u) {
+		throw std::invalid_argument("Cannot replace the selected World.");
+	}
+	for (const auto& [id, handle] : replacement.handles_) {
+		const auto existing = FindHandle(id);
+		if (existing.IsValid() && slots_[existing.index].worldIndex != index) {
+			throw std::runtime_error("Duplicate GameObject ID across World layouts: " + id);
+		}
+	}
+	std::vector<ObjectHandle> removals;
+	for (const uint32_t slotIndex : drawOrder_) {
+		const Slot& slot = slots_[slotIndex];
+		if (slot.worldIndex == index) {
+			removals.push_back({ slotIndex, slot.generation });
+		}
+	}
+	const std::size_t incomingCount = replacement.GetObjectCount();
+	const std::size_t reusedCount = std::min(incomingCount, freeSlots_.size() + removals.size());
+	const std::size_t requiredSlots = slots_.size() + incomingCount - reusedCount;
+	if (requiredSlots > ObjectHandle::InvalidIndex) {
+		throw std::runtime_error("Too many GameObjects.");
+	}
+	slots_.reserve(requiredSlots);
+	drawOrder_.reserve(drawOrder_.size() + incomingCount - removals.size());
+	freeSlots_.reserve(freeSlots_.size() + removals.size());
+	// 新しいスロットのハンドルで衝突判定を登録し直す。
+	for (auto& slot : replacement.slots_) {
+		RemoveCollider(slot.collider);
+		RemoveCollider(slot.collider2D);
+	}
+	for (const auto handle : removals) {
+		Remove(handle);
+	}
+	for (const uint32_t incomingIndex : replacement.drawOrder_) {
+		Slot& slot = replacement.slots_[incomingIndex];
+		auto entry = replacement.handles_.extract(slot.object->GetId());
+		const bool append = freeSlots_.empty();
+		const uint32_t slotIndex = append ? static_cast<uint32_t>(slots_.size()) : freeSlots_.back();
+		entry.mapped() = { slotIndex, slot.generation };
+		slot.worldIndex = index;
+		if (append) {
+			slots_.push_back(std::move(slot));
+		} else {
+			slots_[slotIndex] = std::move(slot);
+			freeSlots_.pop_back();
+		}
+		handles_.insert(std::move(entry));
+		InsertDrawOrder(slotIndex);
+	}
 }
 
 const Collision::ColliderWorld* GameObjectWorld::GetColliderWorld(std::string_view objectId) const {
@@ -279,7 +392,7 @@ void GameObjectWorld::SyncCollider(std::optional<ColliderBinding>& binding, Obje
 void GameObjectWorld::SyncColliders() {
 	for (std::size_t index = 0u; index < slots_.size(); ++index) {
 		Slot& slot = slots_[index];
-		if (!slot.object) {
+		if (!slot.object || !CanUpdate(slot)) {
 			continue;
 		}
 		const GameObject& object = *slot.object;
@@ -292,7 +405,7 @@ void GameObjectWorld::SyncColliders() {
 void GameObjectWorld::StepCollisions() {
 	SyncColliders();
 	for (const Slot& slot : slots_) {
-		const auto* world = slot.object ? slot.object->GetComponent<ColliderWorldComponent>() : nullptr;
+		const auto* world = slot.object && CanUpdate(slot) ? slot.object->GetComponent<ColliderWorldComponent>() : nullptr;
 		if (world && world->world_) {
 			world->world_->Step();
 		}
@@ -350,6 +463,7 @@ bool GameObjectWorld::IsUpdatingNativeScripts() const {
 
 void GameObjectWorld::FinishNativeScriptUpdate() {
 	isUpdatingNativeScripts_ = false;
+	currentWorldIndex_ = 0u;
 	for (const auto handle : std::exchange(pendingRemovals_, {})) {
 		Remove(handle);
 	}
@@ -360,16 +474,20 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 		throw std::logic_error("NativeScript update cannot be nested.");
 	}
 	std::vector<ObjectHandle> owners;
-	for (std::size_t index = 0u; index < slots_.size(); ++index) {
+	for (const auto index : drawOrder_) {
 		const Slot& slot = slots_[index];
-		if (slot.object && slot.object->GetComponent<NativeScriptComponent>()) {
-			owners.push_back({ static_cast<uint32_t>(index), slot.generation });
+		if (slot.object && CanUpdate(slot) && slot.object->GetComponent<NativeScriptComponent>()) {
+			owners.push_back({ index, slot.generation });
 		}
 	}
 
 	isUpdatingNativeScripts_ = true;
 	try {
 		for (const auto owner : owners) {
+			if (!CanUpdate(slots_[owner.index])) {
+				continue;
+			}
+			currentWorldIndex_ = slots_[owner.index].worldIndex;
 			auto* component = Get(owner)->GetComponent<NativeScriptComponent>();
 			if (component && component->script_ && !component->isInitialized_) {
 				component->isInitialized_ = true;
@@ -378,6 +496,10 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 			}
 		}
 		for (const auto owner : owners) {
+			if (!CanUpdate(slots_[owner.index])) {
+				continue;
+			}
+			currentWorldIndex_ = slots_[owner.index].worldIndex;
 			GameObject* object = Get(owner);
 			auto* component = object->GetComponent<NativeScriptComponent>();
 			if (object->IsEnabled() && component && component->script_ && component->isInitialized_ && !component->isStarted_) {
@@ -387,6 +509,10 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 			}
 		}
 		for (const auto owner : owners) {
+			if (!CanUpdate(slots_[owner.index])) {
+				continue;
+			}
+			currentWorldIndex_ = slots_[owner.index].worldIndex;
 			GameObject* object = Get(owner);
 			const auto* component = object->GetComponent<NativeScriptComponent>();
 			if (object->IsEnabled() && component && component->isStarted_) {
@@ -407,7 +533,7 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 		for (const auto owner : owners) {
 			const GameObject* object = Get(owner);
 			const auto* component = object->GetComponent<NativeScriptComponent>();
-			if (!object->IsEnabled() || !component || !component->isStarted_) {
+			if (!CanUpdate(slots_[owner.index]) || !object->IsEnabled() || !component || !component->isStarted_) {
 				continue;
 			}
 			const auto append = [&](std::span<const Collision::ColliderCollision> collisions, CollisionCallback callback) {
@@ -424,7 +550,8 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 		for (const auto& event : pendingCollisions) {
 			const GameObject* object = Get(event.owner);
 			const auto* component = object->GetComponent<NativeScriptComponent>();
-			if (object->IsEnabled() && component && component->script_ == event.script) {
+			if (CanUpdate(slots_[event.owner.index]) && object->IsEnabled() && component && component->script_ == event.script) {
+				currentWorldIndex_ = slots_[event.owner.index].worldIndex;
 				((*event.script).*event.callback)({ *this, event.owner, levelPlayer }, event.collision);
 			}
 		}
@@ -436,8 +563,9 @@ void GameObjectWorld::UpdateNativeScripts(float deltaTime, LevelPlayer* levelPla
 }
 
 void GameObjectWorld::SetSceneLights() const {
-	for (const Slot& slot : slots_) {
-		if (!slot.object || !slot.object->IsEnabled()) {
+	for (const auto index : drawOrder_) {
+		const Slot& slot = slots_[index];
+		if (!IsWorldVisible(slot.worldIndex) || !slot.object->IsEnabled()) {
 			continue;
 		}
 		const GameObject& object = *slot.object;
@@ -484,13 +612,18 @@ void GameObjectWorld::UpdateUI(const UIWorldInput& input, const Vector2& screenS
 	UIWorld* capturedWorld = nullptr;
 	UIWorld* navigationWorld = nullptr;
 	// 描画と逆順に調べ、前面のボタンにカーソル入力を渡す。
-	for (auto& slot : slots_ | std::views::reverse) {
+	for (const auto index : drawOrder_ | std::views::reverse) {
+		auto& slot = slots_[index];
 		auto* layout = slot.object ? slot.object->GetComponent<UILayoutComponent>() : nullptr;
 		if (!layout) {
 			continue;
 		}
 		auto& world = layout->GetWorld();
 		ResolveUILayout(*slot.object, *layout, screenSize);
+		if (!CanUpdate(slot) || !IsWorldVisible(slot.worldIndex)) {
+			world.SuspendInput(input, slot.object->IsEnabled());
+			continue;
+		}
 		if (!slot.object->IsEnabled()) {
 			world.cursorCapturedButton_ = {};
 			world.navigationCapturedButton_ = {};
@@ -509,6 +642,9 @@ void GameObjectWorld::UpdateUI(const UIWorldInput& input, const Vector2& screenS
 	const UIWorld* cursorWorld = capturedWorld ? capturedWorld : hoveredWorld;
 	for (auto& slot : slots_) {
 		if (auto* layout = slot.object ? slot.object->GetComponent<UILayoutComponent>() : nullptr) {
+			if (!CanUpdate(slot) || !IsWorldVisible(slot.worldIndex)) {
+				continue;
+			}
 			auto& world = layout->GetWorld();
 			UIWorldInput worldInput = input;
 			worldInput.isCursorEnabled = &world == cursorWorld;
@@ -522,8 +658,9 @@ void GameObjectWorld::UpdateUI(const UIWorldInput& input, const Vector2& screenS
 }
 
 void GameObjectWorld::DrawUI() const {
-	for (const Slot& slot : slots_) {
-		if (!slot.object || !slot.object->IsEnabled()) {
+	for (const auto index : drawOrder_) {
+		const Slot& slot = slots_[index];
+		if (!IsWorldVisible(slot.worldIndex) || !slot.object->IsEnabled()) {
 			continue;
 		}
 		if (const auto* layout = slot.object->GetComponent<UILayoutComponent>()) {
@@ -533,8 +670,9 @@ void GameObjectWorld::DrawUI() const {
 }
 
 void GameObjectWorld::Draw3D() const {
-	for (const Slot& slot : slots_) {
-		if (!slot.object || !slot.object->IsEnabled()) {
+	for (const auto index : drawOrder_) {
+		const Slot& slot = slots_[index];
+		if (!IsWorldVisible(slot.worldIndex) || !slot.object->IsEnabled()) {
 			continue;
 		}
 		const GameObject& object = *slot.object;
@@ -562,8 +700,9 @@ void GameObjectWorld::Draw3D() const {
 }
 
 void GameObjectWorld::Draw2D() const {
-	for (const Slot& slot : slots_) {
-		if (!slot.object || !slot.object->IsEnabled()) {
+	for (const auto index : drawOrder_) {
+		const Slot& slot = slots_[index];
+		if (!IsWorldVisible(slot.worldIndex) || !slot.object->IsEnabled()) {
 			continue;
 		}
 		const GameObject& object = *slot.object;

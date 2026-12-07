@@ -619,6 +619,49 @@ WorldLayout LGF::LoadWorldLayout(const std::filesystem::path& filePath) {
 	return layout;
 }
 
+WorldLayout LGF::LoadWorldLayouts(const std::vector<std::filesystem::path>& filePaths) {
+	WorldLayout combined;
+	combined.worldCount = filePaths.size();
+	std::unordered_set<std::string> objectIds;
+	std::unordered_set<std::string> scriptIds;
+	for (std::size_t index = 0u; index < filePaths.size(); ++index) {
+		const auto& filePath = filePaths[index];
+		try {
+			auto layout = LoadWorldLayout(filePath);
+			const auto directory = std::filesystem::absolute(filePath).parent_path();
+			for (auto& id : layout.scriptIds) {
+				if (scriptIds.insert(id).second) {
+					combined.scriptIds.push_back(std::move(id));
+				}
+			}
+			for (auto& object : layout.objects) {
+				if (!objectIds.insert(object.id).second) {
+					throw std::runtime_error("Duplicate GameObject ID across World layouts: " + object.id);
+				}
+				for (auto& component : object.components) {
+					if (auto* model = std::get_if<ModelRendererDesc>(&component)) {
+						model->modelPath = (directory / model->modelPath).lexically_normal();
+					} else if (auto* sprite = std::get_if<SpriteRendererDesc>(&component)) {
+						sprite->texturePath = (directory / sprite->texturePath).lexically_normal();
+					} else if (auto* ui = std::get_if<UILayout2D>(&component)) {
+						for (auto& element : ui->elements) {
+							if (!element.texturePath.empty()) {
+								const std::u8string texture(element.texturePath.begin(), element.texturePath.end());
+								element.texturePath = WriteAssetPath((directory / std::filesystem::path(texture)).lexically_normal());
+							}
+						}
+					}
+				}
+				object.worldIndex = index;
+				combined.objects.push_back(std::move(object));
+			}
+		} catch (const std::exception& error) {
+			throw std::runtime_error(WriteAssetPath(filePath) + ": " + error.what());
+		}
+	}
+	return combined;
+}
+
 void LGF::SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayout& layout) {
 	ValidateWorldLayout(layout);
 	ValidateScriptIds(layout.scriptIds);
@@ -651,10 +694,10 @@ void LGF::SaveWorldLayout(const std::filesystem::path& filePath, const WorldLayo
 
 GameObjectWorld LGF::CreateGameObjectWorld(const WorldLayout& layout, const std::filesystem::path& assetDirectory, WorldLayoutMode mode, const Font2D* uiFont) {
 	ValidateWorldLayout(layout);
-	GameObjectWorld world;
+	GameObjectWorld world(layout.worldCount);
 	std::optional<Font2D> defaultFont;
 	for (const GameObjectDesc& desc : layout.objects) {
-		GameObject* object = world.Get(world.Add(desc.id, desc.name, desc.isEnabled));
+		GameObject* object = world.Get(world.Add(desc.id, desc.name, desc.isEnabled, desc.worldIndex));
 		if (!object) {
 			throw std::runtime_error("Failed to add GameObject: " + desc.id);
 		}

@@ -9,9 +9,11 @@
 #include <Windows.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #pragma comment(lib, "shell32.lib")
 
@@ -78,6 +80,7 @@ struct LevelPlayer::Impl {
 	DebugCamera3D camera{ 8.5f };
 	DirectionalLight light{ { -0.45f, -1.0f, 0.35f }, Color::White, 2.0f };
 	LevelIoResult loadResult;
+	std::vector<std::size_t> pendingWorldResets;
 	std::optional<Font2D> errorFont;
 };
 
@@ -105,7 +108,11 @@ bool LevelPlayer::ChangeLevel(const std::filesystem::path& fileName) {
 				return impl_->LoadScene(init, *this);
 			});
 		}
-		return impl_->scenes.Change(path);
+		if (!impl_->scenes.Change(path)) {
+			return false;
+		}
+		impl_->pendingWorldResets.clear();
+		return true;
 	} catch (const std::exception& error) {
 		impl_->loadResult = { .message = error.what() };
 		return false;
@@ -117,9 +124,53 @@ bool LevelPlayer::Reload() {
 	return current && ChangeLevel(*current);
 }
 
+bool LevelPlayer::ResetLevel() {
+	return Reload();
+}
+
+bool LevelPlayer::ResetWorld(std::size_t index) {
+	const auto* level = GetLevelData();
+	if (!level || index >= level->worldLayoutPaths.size() || impl_->scenes.IsChangePending()) {
+		return false;
+	}
+	if (std::ranges::find(impl_->pendingWorldResets, index) == impl_->pendingWorldResets.end()) {
+		impl_->pendingWorldResets.push_back(index);
+	}
+	return true;
+}
+
+bool LevelPlayer::SetWorldVisible(std::size_t index, bool visible) {
+	auto* world = GetLevelGameObjectWorld();
+	return world && world->SetWorldVisible(index, visible);
+}
+
+bool LevelPlayer::SetWorldPaused(std::size_t index, bool paused) {
+	auto* world = GetLevelGameObjectWorld();
+	return world && world->SetWorldPaused(index, paused);
+}
+
+void LevelPlayer::SetLevelPaused(bool paused) {
+	if (auto* world = GetLevelGameObjectWorld()) {
+		world->SetPaused(paused);
+	}
+}
+
 void LevelPlayer::Update() {
+	const auto resets = std::exchange(impl_->pendingWorldResets, {});
+	if (!resets.empty()) {
+		impl_->loadResult = { .succeeded = true };
+		for (const auto index : resets) {
+			auto result = Detail::GetFramework().ResetLevelWorld(index);
+			if (!result && impl_->loadResult) {
+				impl_->loadResult = std::move(result);
+			}
+		}
+	}
 	// スクリプトがカメラやライトを設定する前に、レベルの既定値を反映する。
-	impl_->camera.Update();
+	const auto* world = GetLevelGameObjectWorld();
+	if (!world || !world->IsPaused()) {
+		impl_->camera.Update();
+	}
 	impl_->camera.SetScene();
 	impl_->light.SetScene();
 	if (impl_->scenes.IsChangePending() || impl_->scenes.GetCurrentState()) {
