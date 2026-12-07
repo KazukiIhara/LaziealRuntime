@@ -37,11 +37,6 @@ UILayout2D UILayoutEditor::CreateNewLayout() {
 	return { .elements = { { .id = "Canvas", .type = UIElementType::Canvas } } };
 }
 
-void UILayoutEditor::NewLayout() {
-	Open(CreateNewLayout());
-	selectedIndex_ = 0u;
-}
-
 void UILayoutEditor::Open(UILayout2D layout) {
 	SetSavedLayout(std::move(layout));
 	selectedIndex_.reset();

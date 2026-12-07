@@ -38,8 +38,6 @@ namespace LGF {
 		LevelIoResult SetLevelData(const std::filesystem::path& fileName);
 		void ClearLevelData();
 		const LevelData* GetLevelData() const;
-		UIWorld* GetLevelUIWorld();
-		UIHandle FindLevelUIElement(std::string_view id) const;
 		GameObjectWorld* GetLevelGameObjectWorld();
 		void DrawLevel();
 

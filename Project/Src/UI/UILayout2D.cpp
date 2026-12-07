@@ -1,10 +1,8 @@
 #include "LGF/UI/UILayout2D.h"
 
-#include "File/JsonFile.h"
 #include "UI/UILayoutJson.h"
 
 #include <cmath>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -16,7 +14,6 @@ using namespace LGF;
 namespace {
 
 	using Json = nlohmann::json;
-	constexpr int kVersion = 1;
 	constexpr std::string_view kTypeNames[]{ "Canvas", "Panel", "Label", "Image", "Button" };
 
 	std::size_t TypeIndex(UIElementType type) {
@@ -138,22 +135,6 @@ namespace {
 
 }
 
-UILayout2D LGF::LoadUILayout2D(const std::filesystem::path& filePath) {
-	std::ifstream file(filePath, std::ios::binary);
-	if (!file) {
-		throw std::runtime_error("Failed to open the UI layout.");
-	}
-	const Json root = Json::parse(file);
-	if (root.value("Type", std::string("UILayout2D")) != "UILayout2D") {
-		throw std::runtime_error("Expected a UILayout2D document.");
-	}
-	const Json& version = root.at("Version");
-	if (!version.is_number_integer() || version != kVersion) {
-		throw std::runtime_error("Unsupported UI layout version.");
-	}
-	return Internal::ReadUILayout(root);
-}
-
 UILayout2D LGF::Internal::ReadUILayout(const Json& root) {
 	UILayout2D layout{ .size = ReadVector2(root.at("Size")) };
 	const Json& elements = root.at("Elements");
@@ -207,13 +188,6 @@ Json LGF::Internal::WriteUILayout(const UILayout2D& layout) {
 		{ "Size", WriteVector2(layout.size) },
 		{ "Elements", std::move(elements) },
 	};
-}
-
-void LGF::SaveUILayout2D(const std::filesystem::path& filePath, const UILayout2D& layout) {
-	Json root = Internal::WriteUILayout(layout);
-	root["Type"] = "UILayout2D";
-	root["Version"] = kVersion;
-	Internal::WriteJsonFile(filePath, root.dump(2));
 }
 
 UIHandle UILayoutInstance2D::FindElement(std::string_view id) const {

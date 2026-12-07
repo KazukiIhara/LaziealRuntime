@@ -177,13 +177,12 @@ LevelIoResult LGF::LoadLevelData(const std::filesystem::path& filePath, LevelDat
 		if (!version.is_number_integer() || version != kLevelVersion) {
 			return MakeError(filePath, "Unsupported level data version.");
 		}
-		const auto readPath = [&root](const char* name) {
-			const std::string path = root.value(name, std::string{});
-			return std::filesystem::path(std::u8string(path.begin(), path.end()));
-		};
+		if (!root.value("UI", std::string{}).empty()) {
+			return MakeError(filePath, "Move the UI layout into a UILayout component in the World document.");
+		}
+		const std::string worldPath = root.value("World", std::string{});
 		level = LevelData{
-			.uiLayoutPath = readPath("UI"),
-			.worldLayoutPath = readPath("World"),
+			.worldLayoutPath = std::filesystem::path(std::u8string(worldPath.begin(), worldPath.end())),
 		};
 		return LevelIoResult{ .succeeded = true };
 	} catch (const std::exception& error) {
@@ -200,7 +199,6 @@ LevelIoResult LGF::SaveLevelData(const std::filesystem::path& filePath, const Le
 		const Json root{
 			{ "Type", "Level" },
 			{ "Version", kLevelVersion },
-			{ "UI", writePath(level.uiLayoutPath) },
 			{ "World", writePath(level.worldLayoutPath) },
 		};
 		Internal::WriteJsonFile(filePath, root.dump(2));

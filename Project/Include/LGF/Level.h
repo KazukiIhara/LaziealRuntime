@@ -1,11 +1,9 @@
 #pragma once
 
 #include "LGF/Graphics/Transform2D.h"
-#include "LGF/UI/UIWorld.h"
 
 #include <filesystem>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace LGF {
@@ -29,9 +27,8 @@ namespace LGF {
 		std::vector<LevelObject2D> objects;
 	};
 
-	/// <summary>UIとワールドの配置ファイルを参照するレベルデータ。相対パスはこのファイルの場所が基準。</summary>
+	/// <summary>ワールドの配置ファイルを参照するレベルデータ。相対パスはこのファイルの場所が基準。</summary>
 	struct LevelData {
-		std::filesystem::path uiLayoutPath;
 		std::filesystem::path worldLayoutPath;
 	};
 
@@ -59,8 +56,6 @@ namespace LGF {
 
 	/// <summary>現在のレベルを取得する。参照ファイルのパスは解決済み。</summary>
 	const LevelData* GetLevelData();
-	UIWorld* GetLevelUIWorld();
-	UIHandle FindLevelUIElement(std::string_view id);
 	GameObjectWorld* GetLevelGameObjectWorld();
 
 }

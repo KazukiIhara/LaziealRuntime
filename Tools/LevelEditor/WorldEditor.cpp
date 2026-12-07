@@ -60,6 +60,22 @@ namespace {
 		return true;
 	}
 
+	Vector3 GetRotationDegrees(const Quaternion& rotation) {
+		// MakeQuaternionの回転順に合わせて、行列からX・Y・Zの角度を求める。
+		const Matrix4x4 matrix = Math::MakeRotateMatrix(Math::Normalize(rotation));
+		const float cosX = std::hypot(matrix.m[2][0], matrix.m[2][2]);
+		const float x = std::atan2(-matrix.m[2][1], cosX);
+		if (cosX <= Math::EPSILON) {
+			// Xが±90度のときは、Zを0度として同じ姿勢をYで表す。
+			return Vector3{ x, std::atan2(-matrix.m[0][2], matrix.m[0][0]), 0.0f } * Math::RAD_TO_DEG;
+		}
+		return Vector3{
+			x,
+			std::atan2(matrix.m[2][0], matrix.m[2][2]),
+			std::atan2(matrix.m[0][1], matrix.m[1][1]),
+		} * Math::RAD_TO_DEG;
+	}
+
 	bool EditFloat(const char* label, float& value, float minimum, float speed = 0.05f) {
 		float edited = value;
 		if (!ImGui::DragFloat(label, &edited, speed) || !std::isfinite(edited)) {
@@ -250,10 +266,12 @@ void WorldEditor::Open(WorldLayout layout) {
 		}
 	}
 	selected_.reset();
+	rotationDegrees_.reset();
 	isEditingUI_ = false;
-	show3D_ = layout_.objects.empty() || std::ranges::any_of(layout_.objects, [](const auto& object) {
+	const bool has3D = layout_.objects.empty() || std::ranges::any_of(layout_.objects, [](const auto& object) {
 		return FindComponent<Transform3D>(object) != nullptr;
 	});
+	previewMode_ = has3D ? PreviewMode::ThreeD : PreviewMode::TwoD;
 	operation_ = Operation::Move;
 	cameraTarget_ = {};
 	cameraDistance_ = 8.5f;
@@ -339,14 +357,21 @@ void WorldEditor::AddGameObject(ObjectPreset preset) {
 	object.name = object.id;
 	if (preset == ObjectPreset::ThreeD) {
 		object.components.emplace_back(Transform3D{});
-		show3D_ = true;
+		ShowObjectDimension(PreviewMode::ThreeD);
 	} else if (preset == ObjectPreset::TwoD) {
 		object.components.emplace_back(Transform2D{});
-		show3D_ = false;
+		ShowObjectDimension(PreviewMode::TwoD);
 	}
 	layout_.objects.push_back(std::move(object));
 	selected_ = layout_.objects.size() - 1u;
+	rotationDegrees_.reset();
 	rebuildPreview_ = true;
+}
+
+void WorldEditor::ShowObjectDimension(PreviewMode mode) {
+	if (previewMode_ != PreviewMode::Both) {
+		previewMode_ = mode;
+	}
 }
 
 bool WorldEditor::DrawObjectList() {
@@ -375,11 +400,14 @@ bool WorldEditor::DrawObjectList() {
 		ImGui::PushID(static_cast<int>(index));
 		const std::string label = object.name.empty() || object.name == object.id ? object.id : object.name + " (" + object.id + ")";
 		if (ImGui::Selectable(label.c_str(), selected_ == index)) {
+			if (selected_ != index) {
+				rotationDegrees_.reset();
+			}
 			selected_ = index;
 			if (FindComponent<Transform3D>(object)) {
-				show3D_ = true;
+				ShowObjectDimension(PreviewMode::ThreeD);
 			} else if (FindComponent<Transform2D>(object)) {
-				show3D_ = false;
+				ShowObjectDimension(PreviewMode::TwoD);
 			}
 		}
 		ImGui::PopID();
@@ -543,13 +571,16 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 	constexpr ImGuiTreeNodeFlags componentFlags = ImGuiTreeNodeFlags_Framed | ImGuiTreeNodeFlags_DefaultOpen;
 	if (auto* transform = FindComponent<Transform3D>(object); transform && ImGui::TreeNodeEx("Transform3D", componentFlags)) {
 		changed |= EditVector3("Position", transform->translation, 0.02f);
-		float rotation[]{ transform->rotation.x, transform->rotation.y, transform->rotation.z, transform->rotation.w };
-		if (ImGui::DragFloat4("Quaternion", rotation, 0.01f, -1.0f, 1.0f)) {
-			const Quaternion value{ rotation[0], rotation[1], rotation[2], rotation[3] };
-			if (Math::LengthSq(value) > Math::EPSILON) {
-				transform->rotation = Math::Normalize(value);
-				changed = true;
-			}
+		if (!rotationDegrees_) {
+			rotationDegrees_ = GetRotationDegrees(transform->rotation);
+		}
+		Vector3 rotation = *rotationDegrees_;
+		if (EditVector3("Rotation (deg)", rotation, 0.5f) &&
+			std::isfinite(rotation.x) && std::isfinite(rotation.y) && std::isfinite(rotation.z)) {
+			// 入力した角度を保持し、同じ姿勢を表す別の角度に編集中の値が切り替わるのを避ける。
+			rotationDegrees_ = rotation;
+			transform->rotation = Math::MakeQuaternion(rotation * Math::DEG_TO_RAD);
+			changed = true;
 		}
 		changed |= EditVector3("Scale", transform->scale, 0.01f);
 		ImGui::TreePop();
@@ -676,6 +707,7 @@ bool WorldEditor::DrawInspector(const AssetPicker& pickAsset) {
 	if (removeObject) {
 		layout_.objects.erase(layout_.objects.begin() + static_cast<std::ptrdiff_t>(*selected_));
 		selected_.reset();
+		rotationDegrees_.reset();
 		rebuildPreview_ = true;
 		changed = true;
 	} else if (changed && !rebuildPreview_) {
@@ -696,27 +728,27 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 	bool added = false;
 	if (ImGui::MenuItem("Transform3D", nullptr, false, !FindComponent<Transform3D>(object))) {
 		object.components.emplace_back(Transform3D{});
-		show3D_ = true;
+		ShowObjectDimension(PreviewMode::ThreeD);
 		added = true;
 	}
 	if (ImGui::MenuItem("ModelRenderer...", nullptr, false, !FindComponent<ModelRendererDesc>(object))) {
 		if (auto path = pickAsset(true)) {
 			EnsureTransform3D(object);
 			object.components.emplace_back(ModelRendererDesc{ .modelPath = std::move(*path) });
-			show3D_ = true;
+			ShowObjectDimension(PreviewMode::ThreeD);
 			added = true;
 		}
 	}
 	if (ImGui::MenuItem("PrimitiveRenderer3D", nullptr, false, !FindComponent<PrimitiveRenderer3D>(object))) {
 		EnsureTransform3D(object);
 		object.components.emplace_back(PrimitiveRenderer3D{});
-		show3D_ = true;
+		ShowObjectDimension(PreviewMode::ThreeD);
 		added = true;
 	}
 	if (ImGui::MenuItem("PointLight", nullptr, false, !FindComponent<PointLightComponent>(object))) {
 		EnsureTransform3D(object);
 		object.components.emplace_back(PointLightComponent{});
-		show3D_ = true;
+		ShowObjectDimension(PreviewMode::ThreeD);
 		added = true;
 	}
 	if (ImGui::MenuItem("ColliderWorld", nullptr, false, !FindComponent<ColliderWorldDesc>(object))) {
@@ -730,7 +762,7 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 	if (ImGui::MenuItem("Collider3D", nullptr, false, hasColliderWorld && !FindComponent<Collider3D>(object))) {
 		EnsureTransform3D(object);
 		object.components.emplace_back(Collider3D{ .worldId = owner->id });
-		show3D_ = true;
+		ShowObjectDimension(PreviewMode::ThreeD);
 		added = true;
 	}
 	if (!hasColliderWorld && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -738,13 +770,13 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 	}
 	if (ImGui::MenuItem("Transform2D", nullptr, false, !FindComponent<Transform2D>(object))) {
 		object.components.emplace_back(Transform2D{});
-		show3D_ = false;
+		ShowObjectDimension(PreviewMode::TwoD);
 		added = true;
 	}
 	if (ImGui::MenuItem("Collider2D", nullptr, false, hasColliderWorld && !FindComponent<Collider2D>(object))) {
 		EnsureTransform2D(object);
 		object.components.emplace_back(Collider2D{ .worldId = owner->id });
-		show3D_ = false;
+		ShowObjectDimension(PreviewMode::TwoD);
 		added = true;
 	}
 	if (!hasColliderWorld && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -754,14 +786,14 @@ bool WorldEditor::DrawAddComponent(GameObjectDesc& object, const AssetPicker& pi
 		if (auto path = pickAsset(false)) {
 			EnsureTransform2D(object);
 			object.components.emplace_back(SpriteRendererDesc{ .texturePath = std::move(*path) });
-			show3D_ = false;
+			ShowObjectDimension(PreviewMode::TwoD);
 			added = true;
 		}
 	}
 	if (ImGui::MenuItem("PrimitiveRenderer2D", nullptr, false, !FindComponent<PrimitiveRenderer2D>(object))) {
 		EnsureTransform2D(object);
 		object.components.emplace_back(PrimitiveRenderer2D{});
-		show3D_ = false;
+		ShowObjectDimension(PreviewMode::TwoD);
 		added = true;
 	}
 	if (ImGui::MenuItem("UI Layout", nullptr, false, !FindComponent<UILayout2D>(object))) {
@@ -834,12 +866,16 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 		RebuildPreview(font, directory);
 	}
 
-	if (ImGui::RadioButton("3D", show3D_)) {
-		show3D_ = true;
+	if (ImGui::RadioButton("3D", previewMode_ == PreviewMode::ThreeD)) {
+		previewMode_ = PreviewMode::ThreeD;
 	}
 	ImGui::SameLine();
-	if (ImGui::RadioButton("2D", !show3D_)) {
-		show3D_ = false;
+	if (ImGui::RadioButton("2D", previewMode_ == PreviewMode::TwoD)) {
+		previewMode_ = PreviewMode::TwoD;
+	}
+	ImGui::SameLine();
+	if (ImGui::RadioButton("Both", previewMode_ == PreviewMode::Both)) {
+		previewMode_ = PreviewMode::Both;
 	}
 	ImGui::SameLine();
 	if (ImGui::RadioButton("Move", operation_ == Operation::Move)) {
@@ -853,7 +889,9 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 	if (ImGui::RadioButton("Scale", operation_ == Operation::Scale)) {
 		operation_ = Operation::Scale;
 	}
-	if (show3D_) {
+	const bool draw3D = previewMode_ != PreviewMode::TwoD;
+	const bool draw2D = previewMode_ != PreviewMode::ThreeD;
+	if (draw3D) {
 		if (selected_) {
 			if (const auto* transform = FindComponent<Transform3D>(layout_.objects[*selected_])) {
 				if (ImGui::Button("Focus selection")) {
@@ -862,7 +900,8 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 			}
 		}
 		ImGui::TextUnformatted("Right drag: orbit   Wheel: zoom");
-	} else {
+	}
+	if (draw2D) {
 		EditVector2("Canvas size", canvasSize_, 1.0f, 16.0f, 8192.0f);
 	}
 	if (!previewError_.empty()) {
@@ -872,7 +911,7 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 		}
 	}
 
-	const Vector2 logicalSize = show3D_ ? kRenderSize : canvasSize_;
+	const Vector2 logicalSize = draw2D ? canvasSize_ : kRenderSize;
 	if (!(logicalSize.x > 0.0f && logicalSize.y > 0.0f)) {
 		return false;
 	}
@@ -885,7 +924,8 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 	}
 	ImGui::Dummy(size);
 	const ImVec2 end(origin.x + size.x, origin.y + size.y);
-	if (show3D_) {
+	if (draw3D) {
+		camera_.param.aspectRatio = logicalSize.x / logicalSize.y;
 		LevelEditorPreview::UpdateOrbitCamera(
 			camera_,
 			cameraDistance_,
@@ -895,17 +935,18 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 	bool changed = false;
 	if (selected_) {
 		auto& object = layout_.objects[*selected_];
-		changed = DrawGizmo(origin, size, object);
+		changed = DrawGizmo(origin, size, logicalSize, object);
 		if (changed) {
 			SyncObject(object);
 		}
-		if (show3D_) {
+		if (draw3D) {
 			const auto* transform = FindComponent<Transform3D>(object);
 			const auto* collider = FindComponent<Collider3D>(object);
 			if (transform && collider) {
 				LevelEditorPreview::DrawCollider3D(collider->GetWorldShape(*transform), camera_, origin, size);
 			}
-		} else {
+		}
+		if (draw2D) {
 			const auto* transform = FindComponent<Transform2D>(object);
 			const auto* collider = FindComponent<Collider2D>(object);
 			if (transform && collider) {
@@ -914,21 +955,23 @@ bool WorldEditor::DrawPreview(const Font2D& font, const std::filesystem::path& d
 		}
 	}
 
-	if (show3D_) {
+	if (draw3D) {
 		LevelEditorPreview::DrawWorld3D(preview_, target_, camera_, logicalSize);
 	} else {
 		Rect2D{ {}, logicalSize }.Draw(Vector4{ 0.035f, 0.045f, 0.065f, 1.0f });
-		preview_.Draw2D();
 	}
-	preview_.UpdateUI({ .isCursorEnabled = false }, logicalSize);
-	preview_.DrawUI();
+	if (draw2D) {
+		preview_.Draw2D();
+		preview_.UpdateUI({ .isCursorEnabled = false }, logicalSize);
+		preview_.DrawUI();
+	}
 	ImGui::GetWindowDrawList()->AddRect(origin, end, IM_COL32(85, 100, 120, 255));
 	return changed;
 }
 
-bool WorldEditor::DrawGizmo(const ImVec2& origin, const ImVec2& size, GameObjectDesc& object) {
-	Transform3D* transform3D = show3D_ ? FindComponent<Transform3D>(object) : nullptr;
-	Transform2D* transform2D = show3D_ ? nullptr : FindComponent<Transform2D>(object);
+bool WorldEditor::DrawGizmo(const ImVec2& origin, const ImVec2& size, const Vector2& logicalSize, GameObjectDesc& object) {
+	Transform3D* transform3D = previewMode_ != PreviewMode::TwoD ? FindComponent<Transform3D>(object) : nullptr;
+	Transform2D* transform2D = !transform3D && previewMode_ != PreviewMode::ThreeD ? FindComponent<Transform2D>(object) : nullptr;
 	if (!transform3D && !transform2D) {
 		return false;
 	}
@@ -946,7 +989,7 @@ bool WorldEditor::DrawGizmo(const ImVec2& origin, const ImVec2& size, GameObject
 	Matrix4x4 matrix = Math::MakeAffineMatrix(scale, rotation, translation);
 	Matrix4x4 view;
 	Matrix4x4 projection;
-	if (show3D_) {
+	if (transform3D) {
 		view = LevelEditorPreview::GetViewMatrix(camera_);
 		if (Math::Transform(translation, view).z <= camera_.param.nearClip && !ImGuizmo::IsUsingAny()) {
 			return false;
@@ -955,22 +998,22 @@ bool WorldEditor::DrawGizmo(const ImVec2& origin, const ImVec2& size, GameObject
 	} else {
 		view = Math::MakeTranslateMatrix({ 0.0f, 0.0f, 1.0f });
 		projection = { {
-			{ 2.0f / canvasSize_.x, 0.0f, 0.0f, 0.0f },
-			{ 0.0f, 2.0f / canvasSize_.y, 0.0f, 0.0f },
+			{ 2.0f / logicalSize.x, 0.0f, 0.0f, 0.0f },
+			{ 0.0f, 2.0f / logicalSize.y, 0.0f, 0.0f },
 			{ 0.0f, 0.0f, 0.5f, 0.0f },
 			{ -1.0f, 1.0f, 0.0f, 1.0f },
 		} };
 	}
 	ImGuizmo::OPERATION action = ImGuizmo::TRANSLATE;
 	if (operation_ == Operation::Rotate) {
-		action = show3D_ ? ImGuizmo::ROTATE : ImGuizmo::ROTATE_Z;
+		action = transform3D ? ImGuizmo::ROTATE : ImGuizmo::ROTATE_Z;
 	} else if (operation_ == Operation::Scale) {
-		action = show3D_ ? ImGuizmo::SCALE : ImGuizmo::SCALE_X | ImGuizmo::SCALE_Y;
+		action = transform3D ? ImGuizmo::SCALE : ImGuizmo::SCALE_X | ImGuizmo::SCALE_Y;
 	}
 	ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
 	ImGuizmo::SetRect(origin.x, origin.y, size.x, size.y);
-	ImGuizmo::SetOrthographic(!show3D_);
-	ImGuizmo::SetAxisMask(false, false, !show3D_ && operation_ != Operation::Rotate);
+	ImGuizmo::SetOrthographic(!transform3D);
+	ImGuizmo::SetAxisMask(false, false, !transform3D && operation_ != Operation::Rotate);
 	ImGuizmo::PushID(object.id.c_str());
 	const bool moved = ImGuizmo::Manipulate(
 		&view.m[0][0],
@@ -997,6 +1040,7 @@ bool WorldEditor::DrawGizmo(const ImVec2& origin, const ImVec2& size, GameObject
 			DirectX::XMFLOAT4 value;
 			DirectX::XMStoreFloat4(&value, DirectX::XMQuaternionRotationMatrix(DirectX::XMLoadFloat4x4(&matrixData)));
 			transform3D->rotation = Math::Normalize(Quaternion{ value.x, value.y, value.z, value.w });
+			rotationDegrees_.reset();
 		} else {
 			transform2D->rotation = -std::atan2(matrix.m[0][1], matrix.m[0][0]);
 		}

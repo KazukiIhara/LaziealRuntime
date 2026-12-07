@@ -11,7 +11,6 @@ namespace LGF::Detail {
 	struct LevelRuntime {
 		LevelData data;
 		GameObjectWorld objects;
-		ObjectHandle legacyUI;
 		bool isDrawnThisFrame{};
 	};
 

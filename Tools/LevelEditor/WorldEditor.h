@@ -23,8 +23,10 @@ public:
 private:
 	enum class Operation { Move, Rotate, Scale };
 	enum class ObjectPreset { ThreeD, TwoD, Empty };
+	enum class PreviewMode { ThreeD, TwoD, Both };
 
 	void AddGameObject(ObjectPreset preset);
+	void ShowObjectDimension(PreviewMode mode);
 	bool DrawObjectList();
 	bool DrawScriptIds();
 	bool DrawColliderWorldSettings(const LGF::GameObjectDesc& owner, LGF::ColliderWorldDesc& world);
@@ -33,7 +35,7 @@ private:
 	bool DrawAddComponent(LGF::GameObjectDesc& object, const AssetPicker& pickAsset);
 	bool DrawUILayout(const LGF::Font2D& font, const std::filesystem::path& directory, const AssetPicker& pickAsset, const std::function<void()>& drawPreviewToolbar);
 	bool DrawPreview(const LGF::Font2D& font, const std::filesystem::path& directory);
-	bool DrawGizmo(const ImVec2& origin, const ImVec2& size, LGF::GameObjectDesc& object);
+	bool DrawGizmo(const ImVec2& origin, const ImVec2& size, const LGF::Vector2& logicalSize, LGF::GameObjectDesc& object);
 	void RebuildPreview(const LGF::Font2D& font, const std::filesystem::path& directory);
 	void SyncObject(const LGF::GameObjectDesc& description);
 
@@ -46,8 +48,9 @@ private:
 	LGF::Vector2 canvasSize_{ 640.0f, 360.0f };
 	float cameraDistance_ = 8.5f;
 	std::optional<std::size_t> selected_;
+	std::optional<LGF::Vector3> rotationDegrees_;
 	Operation operation_ = Operation::Move;
-	bool show3D_ = true;
+	PreviewMode previewMode_ = PreviewMode::ThreeD;
 	bool isEditingUI_{};
 	bool rebuildPreview_ = true;
 	std::string previewError_;

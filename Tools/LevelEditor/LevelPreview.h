@@ -21,5 +21,4 @@ private:
 	bool hasUI_{};
 	bool testButtons_{};
 	std::string worldError_;
-	std::string uiError_;
 };

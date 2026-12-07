@@ -14,14 +14,6 @@ const LGF::LevelData* LGF::GetLevelData() {
 	return Detail::GetFramework().GetLevelData();
 }
 
-LGF::UIWorld* LGF::GetLevelUIWorld() {
-	return Detail::GetFramework().GetLevelUIWorld();
-}
-
-LGF::UIHandle LGF::FindLevelUIElement(std::string_view id) {
-	return Detail::GetFramework().FindLevelUIElement(id);
-}
-
 LGF::GameObjectWorld* LGF::GetLevelGameObjectWorld() {
 	return Detail::GetFramework().GetLevelGameObjectWorld();
 }

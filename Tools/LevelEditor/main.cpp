@@ -15,7 +15,6 @@
 #include "BuildPlay.h"
 #include "EditorWidgets.h"
 #include "LevelPreview.h"
-#include "UILayoutEditor.h"
 #include "WorldEditor.h"
 
 #include <array>
@@ -47,11 +46,11 @@ namespace {
 	};
 
 	LaunchOptions g_launchOptions;
-	enum class DocumentKind { Home, UILayout, Level, World };
+	enum class DocumentKind { Level, World };
 
 	LaunchOptions ParseLaunchOptions(int argumentCount, wchar_t* const* arguments) {
 		if (!arguments) {
-			return { .message = "Could not read the startup arguments. Use Open... to select a UI layout." };
+			return { .message = "Could not read the startup arguments. Use Open... to select a JSON file." };
 		}
 		LaunchOptions options;
 		for (int index = 1; index < argumentCount; index += 2) {
@@ -83,15 +82,10 @@ namespace {
 			directory.clear();
 			return options;
 		}
-		for (const auto* name : { "UI", "World" }) {
-			const auto folder = directory / name;
-			std::filesystem::create_directories(folder, error);
-			if (error) {
-				if (!options.message.empty()) {
-					options.message += '\n';
-				}
-				options.message += "Could not prepare the level data directory: " + GetPathText(folder) + " (" + error.message() + ")";
-			}
+		const auto worldDirectory = directory / "World";
+		std::filesystem::create_directories(worldDirectory, error);
+		if (error) {
+			options.message = "Could not prepare the level data directory: " + GetPathText(worldDirectory) + " (" + error.message() + ")";
 		}
 		return options;
 	}
@@ -114,25 +108,19 @@ namespace {
 			if (type == "Level") {
 				return DocumentKind::Level;
 			}
-			if (type == "UILayout2D") {
-				return DocumentKind::UILayout;
-			}
 			if (type == "WorldLayout") {
 				return DocumentKind::World;
 			}
 			throw std::runtime_error("Unknown document Type: " + type);
 		}
 		// Typeの追加前に作られた配置も開けるようにする。
-		if (root.contains("Elements")) {
-			return DocumentKind::UILayout;
-		}
-		if (root.contains("UI") || root.contains("World")) {
+		if (root.contains("World") || root.contains("UI")) {
 			return DocumentKind::Level;
 		}
 		if (root.contains("Objects")) {
 			return DocumentKind::World;
 		}
-		throw std::runtime_error("Expected a level, UI layout or world layout.");
+		throw std::runtime_error("Expected a level or world layout.");
 	}
 
 	class LevelEditorApp {
@@ -142,6 +130,7 @@ namespace {
 			playProject_(launchOptions.playProject),
 			playExecutable_(launchOptions.playExecutable) {
 
+			NewWorld();
 			LoadFont();
 			if (!launchOptions.message.empty()) {
 				status_ = launchOptions.message;
@@ -162,24 +151,14 @@ namespace {
 			constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
 				ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
 			if (ImGui::Begin("Lazieal Level Editor", nullptr, flags)) {
-				if (document_ != DocumentKind::Home) {
-					DrawToolbar();
-				}
-				if (document_ == DocumentKind::Home) {
-					DrawHome();
-				} else if (document_ == DocumentKind::Level) {
+				DrawToolbar();
+				if (document_ == DocumentKind::Level) {
 					DrawLevel(drawPreviewToolbar);
-				} else if (document_ == DocumentKind::World) {
+				} else {
 					isDirty_ |= worldEditor_.Draw(
 						font_,
 						filePath_.parent_path(),
 						[this](bool model) { return PickAsset(model ? FileKind::Model : FileKind::Texture); },
-						drawPreviewToolbar);
-				} else {
-					isDirty_ |= uiEditor_.Draw(
-						font_,
-						filePath_.parent_path(),
-						[this] { return PickAsset(FileKind::Texture); },
 						drawPreviewToolbar);
 				}
 			}
@@ -191,16 +170,8 @@ namespace {
 		}
 
 	private:
-		enum class DocumentAction { Home, NewUI, NewLevel, NewWorld, Open };
+		enum class DocumentAction { NewLevel, NewWorld, Open };
 		enum class FileKind { Document, Model, Texture };
-
-		void NewLayout() {
-			document_ = DocumentKind::UILayout;
-			uiEditor_.NewLayout();
-			filePath_.clear();
-			isDirty_ = false;
-			status_.clear();
-		}
 
 		void NewLevel() {
 			document_ = DocumentKind::Level;
@@ -219,7 +190,7 @@ namespace {
 			status_.clear();
 		}
 
-		std::optional<std::filesystem::path> PickFile(bool save, FileKind kind = FileKind::Document, std::optional<DocumentKind> expected = {}) {
+		std::optional<std::filesystem::path> PickFile(bool save, FileKind kind = FileKind::Document, bool openWorldReference = false) {
 			using Microsoft::WRL::ComPtr;
 
 			const auto dialogError = [this](HRESULT result) {
@@ -265,8 +236,7 @@ namespace {
 				result = dialog->SetDefaultExtension(L"json");
 			}
 			if (SUCCEEDED(result) && save && filePath_.empty()) {
-				const wchar_t* name = document_ == DocumentKind::Level ? L"Untitled.level.json" :
-					(document_ == DocumentKind::World ? L"Untitled.world.json" : L"Untitled.ui.json");
+				const wchar_t* name = document_ == DocumentKind::Level ? L"Untitled.level.json" : L"Untitled.world.json";
 				result = dialog->SetFileName(name);
 			}
 			if (FAILED(result)) {
@@ -274,14 +244,12 @@ namespace {
 			}
 
 			auto initialDirectory = dataDirectory_.empty() ? filePath_.parent_path() : dataDirectory_;
-			if (!dataDirectory_.empty() && kind == FileKind::Document && (expected || (save && filePath_.empty()))) {
-				const DocumentKind mode = expected.value_or(document_);
-				if (mode == DocumentKind::UILayout || mode == DocumentKind::World) {
-					const auto folder = dataDirectory_ / (mode == DocumentKind::UILayout ? "UI" : "World");
-					std::error_code error;
-					if (std::filesystem::is_directory(folder, error)) {
-						initialDirectory = folder;
-					}
+			if (!dataDirectory_.empty() && kind == FileKind::Document &&
+				(openWorldReference || (save && filePath_.empty() && document_ == DocumentKind::World))) {
+				const auto folder = dataDirectory_ / "World";
+				std::error_code error;
+				if (std::filesystem::is_directory(folder, error)) {
+					initialDirectory = folder;
 				}
 			}
 			if (!initialDirectory.empty()) {
@@ -314,15 +282,10 @@ namespace {
 			return std::filesystem::path(path.get());
 		}
 
-		void Open(const std::filesystem::path& path, std::optional<DocumentKind> expected = {}) {
+		void Open(const std::filesystem::path& path) {
 			try {
 				const DocumentKind kind = GetDocumentKind(ReadDocumentJson(path));
-				if (expected && *expected != kind) {
-					throw std::runtime_error("Choose a JSON file for the selected mode.");
-				}
-				if (kind == DocumentKind::UILayout) {
-					uiEditor_.Open(LoadUILayout2D(path));
-				} else if (kind == DocumentKind::Level) {
+				if (kind == DocumentKind::Level) {
 					const auto result = LoadLevelData(path, level_);
 					if (!result) {
 						status_ = result.message;
@@ -345,7 +308,6 @@ namespace {
 			try {
 				if (document_ == DocumentKind::Level) {
 					const LevelData savedLevel{
-						.uiLayoutPath = RebaseReference(level_.uiLayoutPath, path.parent_path()),
 						.worldLayoutPath = RebaseReference(level_.worldLayoutPath, path.parent_path()),
 					};
 					const auto result = SaveLevelData(path, savedLevel);
@@ -355,10 +317,6 @@ namespace {
 					}
 					level_ = savedLevel;
 					rebuildLevelPreview_ = true;
-				} else if (document_ == DocumentKind::UILayout) {
-					UILayout2D savedLayout = CopyUILayout(path.parent_path());
-					SaveUILayout2D(path, savedLayout);
-					uiEditor_.SetSavedLayout(std::move(savedLayout));
 				} else {
 					WorldLayout savedLayout = CopyWorldLayout(path.parent_path());
 					SaveWorldLayout(path, savedLayout);
@@ -372,14 +330,6 @@ namespace {
 				status_ = error.what();
 				return false;
 			}
-		}
-
-		UILayout2D CopyUILayout(const std::filesystem::path& directory) const {
-			UILayout2D layout = uiEditor_.GetLayout();
-			if (filePath_.parent_path() != directory) {
-				RebaseUITextures(layout, directory);
-			}
-			return layout;
 		}
 
 		void RebaseUITextures(UILayout2D& layout, const std::filesystem::path& directory) const {
@@ -426,18 +376,14 @@ namespace {
 			return path ? std::optional{ RebaseReference(*path, filePath_.parent_path()) } : std::nullopt;
 		}
 
-		std::optional<std::filesystem::path> DrawLevelReference(const char* label, std::filesystem::path& reference, bool ui) {
-			ImGui::PushID(label);
+		std::optional<std::filesystem::path> DrawWorldReference() {
+			auto& reference = level_.worldLayoutPath;
 			const std::string displayedPath = reference.empty() ? "(none)" : GetPathText(reference);
-			ImGui::TextWrapped("%s: %s", label, displayedPath.c_str());
+			ImGui::TextWrapped("World layout: %s", displayedPath.c_str());
 			if (ImGui::Button("Choose...")) {
-				if (const auto path = PickFile(false, FileKind::Document, ui ? DocumentKind::UILayout : DocumentKind::World)) {
+				if (const auto path = PickFile(false, FileKind::Document, true)) {
 					try {
-						if (ui) {
-							LoadUILayout2D(*path);
-						} else {
-							LoadWorldLayout(*path);
-						}
+						LoadWorldLayout(*path);
 						reference = RebaseReference(*path, filePath_.parent_path());
 						isDirty_ = true;
 						rebuildLevelPreview_ = true;
@@ -449,7 +395,7 @@ namespace {
 			}
 			ImGui::SameLine();
 			ImGui::BeginDisabled(reference.empty());
-			const bool openReference = ImGui::Button(ui ? "Open in UI Edit" : "Open in World Edit");
+			const bool openReference = ImGui::Button("Open in World Edit");
 			ImGui::SameLine();
 			if (ImGui::Button("Clear")) {
 				reference.clear();
@@ -457,7 +403,6 @@ namespace {
 				rebuildLevelPreview_ = true;
 			}
 			ImGui::EndDisabled();
-			ImGui::PopID();
 			return openReference ? std::optional{ ResolveReference(reference) } : std::nullopt;
 		}
 
@@ -522,16 +467,10 @@ namespace {
 		}
 
 		void SavePlayPreview(const std::filesystem::path& path) {
-			// UI / World単体の再生用に、編集中の内容を参照する一時レベルを作る。
+			// World単体の再生用に、編集中の内容を参照する一時レベルを作る。
 			const auto directory = path.parent_path();
-			LevelData level;
-			if (document_ == DocumentKind::World) {
-				level.worldLayoutPath = "World.json";
-				SaveWorldLayout(directory / level.worldLayoutPath, CopyWorldLayout(directory));
-			} else {
-				level.uiLayoutPath = "UI.json";
-				SaveUILayout2D(directory / level.uiLayoutPath, CopyUILayout(directory));
-			}
+			const LevelData level{ .worldLayoutPath = "World.json" };
+			SaveWorldLayout(directory / level.worldLayoutPath, CopyWorldLayout(directory));
 			const auto result = SaveLevelData(path, level);
 			if (!result) {
 				throw std::runtime_error(result.message);
@@ -546,10 +485,7 @@ namespace {
 				ImGui::TableNextColumn();
 				if (ImGui::BeginChild("References")) {
 					ImGui::SeparatorText("Level references");
-					openReference = DrawLevelReference("UI layout", level_.uiLayoutPath, true);
-					if (const auto worldReference = DrawLevelReference("World layout", level_.worldLayoutPath, false)) {
-						openReference = worldReference;
-					}
+					openReference = DrawWorldReference();
 					ImGui::Spacing();
 					if (ImGui::Button("Reload preview")) {
 						rebuildLevelPreview_ = true;
@@ -564,7 +500,6 @@ namespace {
 					if (rebuildLevelPreview_) {
 						levelPreview_.Load(
 							{
-								.uiLayoutPath = level_.uiLayoutPath.empty() ? std::filesystem::path{} : ResolveReference(level_.uiLayoutPath),
 								.worldLayoutPath = level_.worldLayoutPath.empty() ? std::filesystem::path{} : ResolveReference(level_.worldLayoutPath),
 							},
 							font_);
@@ -577,37 +512,6 @@ namespace {
 			}
 			if (openReference) {
 				RequestDocumentAction(DocumentAction::Open, *openReference);
-			}
-		}
-
-		void DrawHomeSection(const char* title, const char* description, DocumentKind kind, DocumentAction create) {
-			ImGui::TableNextColumn();
-			ImGui::PushID(title);
-			ImGui::SeparatorText(title);
-			ImGui::TextWrapped("%s", description);
-			ImGui::Spacing();
-			if (ImGui::Button("Open...")) {
-				if (const auto path = PickFile(false, FileKind::Document, kind)) {
-					Open(*path, kind);
-				}
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("New")) {
-				PerformDocumentAction(create, {});
-			}
-			ImGui::PopID();
-		}
-
-		void DrawHome() {
-			if (ImGui::BeginTable("Editor modes", 3, ImGuiTableFlags_SizingStretchSame)) {
-				DrawHomeSection("UI Edit", "Create or edit the screen UI layout.", DocumentKind::UILayout, DocumentAction::NewUI);
-				DrawHomeSection("World Edit", "Place 2D sprites and 3D models.", DocumentKind::World, DocumentAction::NewWorld);
-				DrawHomeSection("Level Preview", "Preview the world with its screen UI and edit level references.", DocumentKind::Level, DocumentAction::NewLevel);
-				ImGui::EndTable();
-			}
-			if (!status_.empty()) {
-				ImGui::Spacing();
-				ImGui::TextWrapped("%s", status_.c_str());
 			}
 		}
 
@@ -645,14 +549,7 @@ namespace {
 		}
 
 		void PerformDocumentAction(DocumentAction action, const std::filesystem::path& reference) {
-			if (action == DocumentAction::Home) {
-				document_ = DocumentKind::Home;
-				filePath_.clear();
-				isDirty_ = false;
-				status_.clear();
-			} else if (action == DocumentAction::NewUI) {
-				NewLayout();
-			} else if (action == DocumentAction::NewLevel) {
+			if (action == DocumentAction::NewLevel) {
 				NewLevel();
 			} else if (action == DocumentAction::NewWorld) {
 				NewWorld();
@@ -675,22 +572,12 @@ namespace {
 
 		void DrawToolbar() {
 			std::optional<DocumentAction> requestedNew;
-			if (ImGui::Button("Home")) {
-				RequestDocumentAction(DocumentAction::Home);
-			}
-			if (document_ == DocumentKind::Home) {
-				return;
-			}
-			ImGui::SameLine();
 			if (ImGui::Button("New...")) {
 				ImGui::OpenPopup("New document");
 			}
 			if (ImGui::BeginPopup("New document")) {
 				if (ImGui::MenuItem("Level")) {
 					requestedNew = DocumentAction::NewLevel;
-				}
-				if (ImGui::MenuItem("UI layout")) {
-					requestedNew = DocumentAction::NewUI;
 				}
 				if (ImGui::MenuItem("World layout")) {
 					requestedNew = DocumentAction::NewWorld;
@@ -719,8 +606,7 @@ namespace {
 				}
 			}
 			ImGui::SameLine();
-			const char* untitled = document_ == DocumentKind::Level ? "Untitled level" :
-				(document_ == DocumentKind::World ? "Untitled world layout" : "Untitled UI layout");
+			const char* untitled = document_ == DocumentKind::Level ? "Untitled level" : "Untitled world layout";
 			const std::string title = filePath_.empty() ? untitled : GetPathText(filePath_);
 			ImGui::Text("%s%s", title.c_str(), isDirty_ ? " *" : "");
 			if (!status_.empty()) {
@@ -740,11 +626,10 @@ namespace {
 			}
 		}
 
-		DocumentKind document_ = DocumentKind::Home;
+		DocumentKind document_ = DocumentKind::World;
 		LevelData level_;
 		LevelPreview levelPreview_;
 		WorldEditor worldEditor_;
-		UILayoutEditor uiEditor_;
 		Font2D font_;
 		std::filesystem::path dataDirectory_;
 		std::filesystem::path playProject_;
@@ -752,7 +637,7 @@ namespace {
 		std::filesystem::path filePath_;
 		BuildPlay buildPlay_;
 		std::string status_;
-		DocumentAction pendingAction_ = DocumentAction::NewUI;
+		DocumentAction pendingAction_ = DocumentAction::NewWorld;
 		std::filesystem::path pendingReference_;
 		bool isDirty_{};
 		bool rebuildLevelPreview_ = true;

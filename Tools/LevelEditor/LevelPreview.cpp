@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 
 #include <imgui.h>
 
@@ -24,7 +23,6 @@ void LevelPreview::Load(const LevelData& level, const Font2D& font) {
 	hasWorld3D_ = false;
 	hasUI_ = false;
 	worldError_.clear();
-	uiError_.clear();
 
 	if (!level.worldLayoutPath.empty()) {
 		try {
@@ -45,24 +43,6 @@ void LevelPreview::Load(const LevelData& level, const Font2D& font) {
 			worldError_ = GetPathText(level.worldLayoutPath.filename()) + ": " + error.what();
 		}
 	}
-	if (!level.uiLayoutPath.empty()) {
-		try {
-			const UILayout2D layout = LoadUILayout2D(level.uiLayoutPath);
-			UILayoutComponent ui{ layout, font, level.uiLayoutPath.parent_path() };
-			std::string id = "LevelUI";
-			for (std::size_t suffix = 2u; world_.Find(id); ++suffix) {
-				id = "LevelUI" + std::to_string(suffix);
-			}
-			auto* object = world_.Get(world_.Add(id));
-			if (!object) {
-				throw std::runtime_error("Failed to add GameObject: " + id);
-			}
-			object->SetComponent(std::move(ui));
-			hasUI_ = true;
-		} catch (const std::exception& error) {
-			uiError_ = GetPathText(level.uiLayoutPath.filename()) + ": " + error.what();
-		}
-	}
 }
 
 void LevelPreview::Draw() {
@@ -77,10 +57,6 @@ void LevelPreview::Draw() {
 	if (!worldError_.empty()) {
 		ImGui::TextWrapped("%s", worldError_.c_str());
 	}
-	if (!uiError_.empty()) {
-		ImGui::TextWrapped("%s", uiError_.c_str());
-	}
-
 	const ImVec2 available = ImGui::GetContentRegionAvail();
 	const float scale = std::min(available.x / gameSize_.x, available.y / gameSize_.y);
 	if (!(gameSize_.x > 0.0f && gameSize_.y > 0.0f) || !std::isfinite(scale) || scale <= 0.0f) {

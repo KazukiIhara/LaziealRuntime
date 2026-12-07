@@ -94,9 +94,8 @@ if (result) {
 
 ## レベルデータ
 
-`LevelData` のJSONは、`Type: "Level"`、`Version`、2つのパス `UI`、`World` を持ちます。
-相対パスはこのJSONがあるフォルダを基準とし、使わない参照は空文字列にできます。
-同じUIやワールドの配置ファイルを複数のレベルで参照できます。
+`LevelData` のJSONは、`Type: "Level"`、`Version`、ワールド配置へのパス `World` を持ちます。
+相対パスはこのJSONがあるフォルダが基準です。配置を使わない場合は空文字列にできます。
 
 ```cpp
 const auto result = LGF::SetLevelData("Level1.json");
@@ -107,7 +106,7 @@ if (!result) {
 
 `SetLevelData` の相対パスは `Assets/LevelDatas` が基準です。
 読み込んだ画面UIはRuntimeが更新・描画し、アンカーの基準には現在のウィンドウサイズを使います。
-`GetLevelUIWorld()` と `FindLevelUIElement("PlayButton")` でボタンなどを取得できます。
+UIを持つGameObjectの `GetComponent<UILayoutComponent>()` から、`FindElement("PlayButton")` でボタンなどを取得できます。
 レベルを切り替えたり `ClearLevelData()` を呼んだりしたあとは、ポインタとハンドルを取得し直してください。
 ワールド配置の参照先にある `Objects` から `GameObjectWorld` を生成し、3Dモデルと2DスプライトをRuntimeが描画します。
 `GetLevelGameObjectWorld()` で現在のWorldを取得でき、`Find("Box01")` で配置IDからハンドルを引けます。
@@ -151,18 +150,16 @@ JSONの必須項目は `Version`（現在は `1`）と `Objects` 配列です。
 
 ## 画面UIレイアウト
 
-`LaziealLevelEditor` は `UIWorld` の画面用レイアウトを編集します。
-画面UIのJSONには `Type: "UILayout2D"` を保存します。
+`LaziealLevelEditor` では、World内のGameObjectに `UI Layout` を追加し、`Edit UI` で編集します。
+画面UIはWorld JSON内に `Type: "UILayout"` のコンポーネントとして保存します。
 Canvas・Panel・Label・Image・Button を階層上で配置し、位置はImGuizmoでも変更できます。
-画像の相対パスはレイアウトJSONのディレクトリを基準に解決されます。
+画像の相対パスはWorld JSONのディレクトリを基準に解決されます。
 プレビューでは `UIWorld` がパネル、ボタン、テキスト、画像のスプライトを描画します。
 
 実行ファイルは `generated/outputs/<構成>/x64/LevelEditor` に出力されます。
 `--level-data-directory "<フォルダのパス>"` で、ファイル選択の初期フォルダを指定できます。
-エディタのトップ画面で `UI Edit`、`World Edit`、`Level Preview` を選びます。
-UI配置は `LevelDatas/UI`、2D・3Dのワールド配置は `LevelDatas/World` に置けます。
-ゲーム側では `LoadUILayout2D` でJSONを読み、フォントと画像の読み込み処理を
-`CreateUIWorld2D` に渡すと同じUIWorldを作成できます。
+エディタは空のワールドを `World Edit` で開きます。ツールバーの `Open...` から既存のワールドとレベルのJSONを開けます。
+コードでUIを組み立てる場合は、`UIWorld` を直接使えます。
 
 ## 物理粒子
 

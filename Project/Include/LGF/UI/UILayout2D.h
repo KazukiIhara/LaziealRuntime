@@ -2,7 +2,6 @@
 
 #include "LGF/UI/UIWorld.h"
 
-#include <filesystem>
 #include <functional>
 #include <map>
 
@@ -36,9 +35,6 @@ namespace LGF {
 
 		UIHandle FindElement(std::string_view id) const;
 	};
-
-	UILayout2D LoadUILayout2D(const std::filesystem::path& filePath);
-	void SaveUILayout2D(const std::filesystem::path& filePath, const UILayout2D& layout);
 
 	/// <summary>画面用UIWorldを生成する。画像の参照先はresolveTextureで解決する。</summary>
 	UILayoutInstance2D CreateUIWorld2D(const UILayout2D& layout, const Font2D& font, const std::function<Texture(std::string_view)>& resolveTexture);

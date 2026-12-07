@@ -200,7 +200,6 @@ void BuildPlay::ClearPreviewFiles() {
 	if (!previewDirectory_.empty()) {
 		std::error_code error;
 		std::filesystem::remove(previewDirectory_ / "Preview.level.json", error);
-		std::filesystem::remove(previewDirectory_ / "UI.json", error);
 		std::filesystem::remove(previewDirectory_ / "World.json", error);
 		std::filesystem::remove(previewDirectory_, error);
 		previewDirectory_.clear();
